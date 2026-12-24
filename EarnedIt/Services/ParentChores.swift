@@ -83,27 +83,44 @@ extension HouseholdStore {
                           memberID: item.member.id, date: date, state: .done)
     }
 
+    private var asNeededChoreIDs: Set<UUID> {
+        Set(snapshot.revisions.lazy.filter { $0.schedulingMode == .asNeeded }.map(\.choreID))
+            .subtracting(snapshot.deletedChoreIDs)
+    }
+
     var familyChores: [AsNeededAssignment] {
         guard selectedMember?.role == .parent else { return [] }
-        let ids = Set(snapshot.revisions.lazy.filter { $0.schedulingMode == .asNeeded }.map(\.choreID))
-        return ids.compactMap { assignment(for: $0) }.sorted {
+        return asNeededChoreIDs.compactMap { assignment(for: $0) }.sorted {
             let order = $0.revision.title.localizedStandardCompare($1.revision.title)
             return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
         }
+    }
+
+    func managedAsNeededChores(projection: ChoreProjection) -> [ChoreRevision] {
+        return asNeededChoreIDs.compactMap { id -> ChoreRevision? in
+            if let current = assignmentRevision(for: id, open: projection.asNeeded(id).openOccurrence) { return current }
+            guard let upcoming = snapshot.configuration(choreID: id, on: tomorrow),
+                  upcoming.effectiveDay == tomorrow, upcoming.schedulingMode == .asNeeded,
+                  !upcoming.isArchived else { return nil }
+            return upcoming
+        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     func assignment(for id: UUID) -> AsNeededAssignment? {
         assignment(for: id, projection: snapshot.asNeededProjection(choreID: id, through: day))
     }
 
+    private func assignmentRevision(for id: UUID, open: ProjectedAsNeededOccurrence?) -> ChoreRevision? {
+        guard let revision = snapshot.configuration(choreID: id, on: day),
+              !revision.isArchived, !snapshot.deletedChoreIDs.contains(id) else { return nil }
+        if let open { return snapshot.revisions.first { $0.id == open.revisionID } }
+        return revision.schedulingMode == .asNeeded ? revision : nil
+    }
+
     func assignment(for id: UUID, projection: AsNeededControlProjection) -> AsNeededAssignment? {
-        guard var revision = snapshot.configuration(choreID: id, on: day),
-              revision.schedulingMode == .asNeeded, !revision.isArchived,
-              !snapshot.isChoreDeleted(id, on: day) else { return nil }
+        guard let revision = assignmentRevision(for: id, open: projection.openOccurrence) else { return nil }
         let members: [FamilyMember]
         if let open = projection.openOccurrence {
-            guard let original = snapshot.revisions.first(where: { $0.id == open.revisionID }) else { return nil }
-            revision = original
             let assigned = open.responsibilityOwnerID ?? open.assignedMemberID
             members = (assigned.map { [$0] } ?? open.eligibleMemberIDs).compactMap { snapshot.member($0) }
         } else if revision.mode == .alternating {

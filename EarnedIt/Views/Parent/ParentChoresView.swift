@@ -54,7 +54,7 @@ struct FamilyChoresView: View {
     private func action(_ assignment: AsNeededAssignment) -> some View {
         if let open = assignment.open {
             if open.day < store.day {
-                NavigationLink("Review") { ChoreHistoryView(ending: open.day, outstandingOnly: true) }
+                NavigationLink("Review") { ChoreHistoryView(ending: open.day) }
                     .buttonStyle(.bordered).controlSize(.large)
             }
         } else {

@@ -83,7 +83,7 @@ extension HouseholdSnapshot {
         func isDuplicateDone(_ memberID: UUID, at index: Int, factID: UUID) -> Bool {
             let occurrence = result.occurrences[index]
             guard occurrence.contributions[memberID]?.state == .done else { return false }
-            if let closure = occurrence.closureFactID, closure == occurrence.contributionFactIDs[memberID] {
+            if occurrence.isFullyComplete, let closure = occurrence.closureFactID, closure == result.controlHeadID {
                 duplicateClosures[factID] = closure
             }
             return true

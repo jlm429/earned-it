@@ -53,14 +53,6 @@ struct AsNeededConfigurationView: View {
     @State private var updatingChoreID: UUID?
     @State private var withdrawing: DailyChore?
 
-    private var chores: [ChoreRevision] {
-        Set(store.snapshot.revisions.map(\.choreID)).compactMap {
-            store.snapshot.configuration(choreID: $0, on: store.tomorrow)
-        }.filter { $0.schedulingMode == .asNeeded && !$0.isArchived
-            && !store.snapshot.isChoreDeleted($0.choreID, on: store.day) }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-    }
-
     private func presentActionError(_ error: Error) {
         if !CloudFailure(error).codes.isEmpty, ChoreSyncStatus.isVisible(in: store) { return }
         store.errorMessage = error.userFacingDescription
@@ -72,6 +64,7 @@ struct AsNeededConfigurationView: View {
 
     var body: some View {
         let projection = ChoreProjection(snapshot: store.snapshot, today: store.day)
+        let chores = store.managedAsNeededChores(projection: projection)
         List {
             if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
             Section {
@@ -84,10 +77,9 @@ struct AsNeededConfigurationView: View {
                                 $0.occurrenceID == occurrence.id
                             }
                         }
-                        let displayed = open?.configuration ?? assignment?.revision ?? chore
-                        Text(displayed.title).font(.headline)
-                        Text(displayed.mode.title).font(.subheadline).foregroundStyle(.secondary)
-                        if displayed.effectiveDay > store.day {
+                        Text(chore.title).font(.headline)
+                        Text(chore.mode.title).font(.subheadline).foregroundStyle(.secondary)
+                        if chore.effectiveDay > store.day {
                             Text("Starts tomorrow").font(.caption).foregroundStyle(.secondary)
                         }
                         let completedCount = accepted.occurrences.filter {
@@ -116,23 +108,23 @@ struct AsNeededConfigurationView: View {
                             }
                             .buttonStyle(.bordered)
                             .disabled(!occurrence.completedMembers.isEmpty || updatingChoreID != nil)
-                            .accessibilityIdentifier("withdraw-availability-\(displayed.title.accessibilitySlug)")
+                            .accessibilityIdentifier("withdraw-availability-\(chore.title.accessibilitySlug)")
                             if !occurrence.completedMembers.isEmpty {
                                 Text("Correct completed contributions before withdrawing.")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         } else if let assignment, assignment.open == nil {
-                            if displayed.mode == .alternating, let next = assignment.members.first {
+                            if chore.mode == .alternating, let next = assignment.members.first {
                                 Label("Whose Turn: \(next.displayName)", systemImage: "person.fill")
                                     .font(.subheadline.weight(.semibold))
-                                    .accessibilityIdentifier("next-turn-\(displayed.title.accessibilitySlug)")
+                                    .accessibilityIdentifier("next-turn-\(chore.title.accessibilitySlug)")
                             }
                             AssignChoreButton(assignment: assignment,
                                 title: completedCount > 0 ? "Make Available Again" : "Make Available")
                                 .disabled(updatingChoreID != nil)
-                            if displayed.mode == .alternating,
+                            if chore.mode == .alternating,
                                let next = assignment.members.first,
-                               Set(ChoreRules.eligibleMembers(for: displayed, on: store.day,
+                               Set(ChoreRules.eligibleMembers(for: chore, on: store.day,
                                                              snapshot: store.snapshot).map(\.id)).count > 1 {
                                 Button("Skip \(next.displayName)", systemImage: "arrow.right.circle") {
                                     guard updatingChoreID == nil else { return }
@@ -140,22 +132,22 @@ struct AsNeededConfigurationView: View {
                                     Task {
                                         defer { updatingChoreID = nil }
                                         do {
-                                            try await store.skipNextAlternatingChildAfterRefreshing(
-                                                choreID: chore.choreID
-                                            )
+                                            try await store.skipNextAlternatingChildAfterRefreshing(expected: assignment)
                                         } catch { presentActionError(error) }
                                     }
                                 }
                                 .buttonStyle(.bordered)
                                 .disabled(updatingChoreID != nil)
-                                .accessibilityIdentifier("skip-next-\(displayed.title.accessibilitySlug)")
+                                .accessibilityIdentifier("skip-next-\(chore.title.accessibilitySlug)")
                             }
                         }
-                        if open == nil && !hasEligibleChildrenToday(displayed) {
+                        if assignment != nil && open == nil && !hasEligibleChildrenToday(chore) {
                             Text("No eligible children today").font(.caption).foregroundStyle(.secondary)
                         }
                         Menu {
-                            Button("Edit") { editing = chore }.buttonStyle(.bordered)
+                            Button("Edit") {
+                                editing = store.snapshot.configuration(choreID: chore.choreID, on: store.tomorrow)
+                            }.buttonStyle(.bordered)
                             Button("Delete Chore", role: .destructive) { deleting = chore }.buttonStyle(.bordered)
                         } label: {
                             Label("Manage Chore", systemImage: "ellipsis.circle")

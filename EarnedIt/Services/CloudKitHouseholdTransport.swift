@@ -30,7 +30,16 @@ final class CloudKitHouseholdTransport: HouseholdTransport {
     }
 
     func participantID() async throws -> String {
-        guard try await container.accountStatus() == .available else { throw HouseholdError.cloudUnavailable }
+        try await participantID(forRoutineSync: false)
+    }
+
+    static func requireAvailableAccount(_ status: CKAccountStatus, forRoutineSync: Bool) throws {
+        if forRoutineSync && status == .temporarilyUnavailable { throw CKError(.accountTemporarilyUnavailable) }
+        guard status == .available else { throw HouseholdError.cloudUnavailable }
+    }
+
+    func participantID(forRoutineSync: Bool) async throws -> String {
+        try await Self.requireAvailableAccount(container.accountStatus(), forRoutineSync: forRoutineSync)
         return try await container.userRecordID().recordName
     }
 

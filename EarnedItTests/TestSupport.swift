@@ -219,6 +219,11 @@ final class TestTransport: HouseholdTransport {
         self.familyTransitionDiagnostics = familyTransitionDiagnostics ?? FamilyTransitionDiagnostics()
     }
     func accountDidChange() { accountGeneration &+= 1 }
+    var accountStatus: CKAccountStatus = .available
+    func participantID(forRoutineSync: Bool) async throws -> String {
+        try CloudKitHouseholdTransport.requireAvailableAccount(accountStatus, forRoutineSync: forRoutineSync)
+        return try await participantID()
+    }
     func participantID() async throws -> String {
         let participant = account
         await beforeParticipantIDReturn?()

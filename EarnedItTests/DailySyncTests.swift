@@ -178,6 +178,30 @@ final class DailySyncTests: XCTestCase {
         XCTAssertEqual(Set(transport.uploadedIDs).count, transport.uploadedIDs.count)
     }
 
+    func testTemporaryAccountStatusRetriesRoutineCompletionOnly() async throws {
+        let transport = TestTransport(server: TestCloudServer(), account: "owner")
+        let family = try TestFamily(transport: transport)
+        let id = try family.chore()
+        try await family.store.connect()
+        let store = try HouseholdStore(repository: family.repository, transport: transport,
+            clock: { family.clock.now }, syncTiming: .init(initialRetry: 0.05))
+        try store.setCompletion(choreID: id, memberID: family.hanna.id, date: store.today, state: .done)
+        transport.accountStatus = .temporarilyUnavailable
+        await store.refresh()
+        XCTAssertEqual(store.pendingCount, 1)
+        XCTAssertNotNil(store.syncFeedback.retryAt)
+        XCTAssertNil(store.syncFeedback.warning)
+        XCTAssertThrowsError(try CloudKitHouseholdTransport.requireAvailableAccount(
+            .temporarilyUnavailable, forRoutineSync: false
+        )) { XCTAssertEqual($0 as? HouseholdError, .cloudUnavailable) }
+        XCTAssertThrowsError(try CloudKitHouseholdTransport.requireAvailableAccount(
+            .noAccount, forRoutineSync: true
+        )) { XCTAssertEqual($0 as? HouseholdError, .cloudUnavailable) }
+        transport.accountStatus = .available
+        try await eventually { store.pendingCount == 0 && !store.isSyncing }
+        XCTAssertNil(store.syncFeedback.retryAt)
+    }
+
     func testOfflineRelaunchReloadsThePendingJournalAndRetriesWithoutAnotherEdit() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

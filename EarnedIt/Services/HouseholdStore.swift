@@ -1026,16 +1026,18 @@ final class HouseholdStore {
         )), recordedByMemberID: parent.id)
     }
 
+    private func requireCurrentAssignment(_ expected: AsNeededAssignment, choreID: UUID) throws {
+        guard expected.id == choreID, expected.day == day, expected.open == nil,
+              let current = assignment(for: choreID), current.open == nil,
+              current.controlHead == expected.controlHead, current.revision.id == expected.revision.id,
+              current.members.map(\.id) == expected.members.map(\.id) else {
+            throw HouseholdError.unavailableDay
+        }
+    }
+
     func makeAsNeededChoreAvailable(choreID: UUID, expected: AsNeededAssignment? = nil) async throws {
         try requireParent()
-        if let expected {
-            guard expected.id == choreID, expected.day == day, expected.open == nil,
-                  let current = assignment(for: choreID), current.open == nil,
-                  current.controlHead == expected.controlHead, current.revision.id == expected.revision.id,
-                  current.members.map(\.id) == expected.members.map(\.id) else {
-                throw HouseholdError.unavailableDay
-            }
-        }
+        if let expected { try requireCurrentAssignment(expected, choreID: choreID) }
         // A peer may already have closed an occurrence that still looks open here.
         // Fresh opens carry their own expected head and assignment in the journal.
         if snapshot.asNeededProjection(choreID: choreID, through: day).openOccurrence != nil {
@@ -1082,9 +1084,10 @@ final class HouseholdStore {
         try withdrawAsNeededOccurrence(choreID: choreID, occurrenceID: occurrenceID)
     }
 
-    func skipNextAlternatingChildAfterRefreshing(choreID: UUID) async throws {
+    func skipNextAlternatingChildAfterRefreshing(expected: AsNeededAssignment) async throws {
         try await refreshSharedHistoryBeforeAsNeededMutation()
-        try skipNextAlternatingChild(choreID: choreID)
+        try requireCurrentAssignment(expected, choreID: expected.id)
+        try skipNextAlternatingChild(choreID: expected.id)
     }
 
     private func refreshSharedHistoryBeforeAsNeededMutation() async throws {
@@ -4885,7 +4888,7 @@ final class HouseholdStore {
         }
         do {
             guard session.pendingFamilyDeletion != true else { throw HouseholdError.permission }
-            let participant = try await transport.participantID()
+            let participant = try await transport.participantID(forRoutineSync: routine)
             guard participant == session.cloudParticipantID,
                   transport.accountGeneration == expectedAccountGeneration else { throw HouseholdError.wrongAccount }
             let remote = try await transport.fetch(from: location)
