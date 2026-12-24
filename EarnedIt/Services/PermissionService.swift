@@ -93,7 +93,7 @@ enum PermissionService {
     }
 
     static func canSetState(actor: FamilyMember, target: UUID, chore: DailyChore, state: DailyStateKind) -> Bool {
-        guard !chore.isDeleted, !chore.isNotNeeded, chore.day <= chore.today,
+        guard !chore.isDeleted, !chore.deletionLocked, !chore.isNotNeeded, chore.day <= chore.today,
               chore.eligibleMembers.contains(where: { $0.id == target }) else { return false }
         if actor.role == .parent {
             if chore.isAsNeededOccurrence && !chore.isActionableOccurrence {

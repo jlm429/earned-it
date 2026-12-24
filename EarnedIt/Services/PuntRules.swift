@@ -45,12 +45,12 @@ struct PuntProjection {
 }
 
 enum PuntRules {
-    static func originalOwner(scope: PuntScope, snapshot: HouseholdSnapshot) -> UUID? {
+    static func originalOwner(scope: PuntScope, projection: ChoreProjection) -> UUID? {
         if let occurrenceID = scope.occurrenceID {
-            return snapshot.asNeededProjection(choreID: scope.choreID, through: scope.day)
+            return projection.asNeeded(scope.choreID)
                 .occurrences.first { $0.id == occurrenceID }?.assignedMemberID
         }
-        return ChoreRules.rotationOwner(choreID: scope.choreID, on: scope.day, snapshot: snapshot)?.id
+        return ChoreRules.rotationOwner(choreID: scope.choreID, on: scope.day, snapshot: projection.snapshot)?.id
     }
 
     static func scope(for chore: DailyChore) -> PuntScope {

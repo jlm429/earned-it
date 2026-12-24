@@ -35,6 +35,7 @@ struct DailyChore: Identifiable, Equatable {
     let isActiveOccurrence: Bool
     let isDeleted: Bool
     let today: CivilDay
+    var deletionLocked = false
 
     var id: UUID { occurrenceID ?? configuration.choreID }
     var choreID: UUID { configuration.choreID }
@@ -82,6 +83,25 @@ struct DailyChore: Identifiable, Equatable {
     }
 }
 
+final class ChoreProjection {
+    let snapshot: HouseholdSnapshot
+    let today: CivilDay
+    lazy var swaps = SwapRules.project(snapshot: snapshot, today: today)
+    private var accepted: [UUID: AsNeededControlProjection] = [:]
+
+    init(snapshot: HouseholdSnapshot, today: CivilDay) {
+        self.snapshot = snapshot
+        self.today = today
+    }
+
+    func asNeeded(_ id: UUID) -> AsNeededControlProjection {
+        if let projection = accepted[id] { return projection }
+        let projection = snapshot.asNeededProjection(choreID: id, through: today)
+        accepted[id] = projection
+        return projection
+    }
+}
+
 enum ChoreRules {
     static func visibleList(_ chores: [DailyChore], to member: FamilyMember) -> [DailyChore] {
         let current = chores.filter { !$0.isDeleted }
@@ -98,10 +118,16 @@ enum ChoreRules {
     }
 
     static func dailyList(snapshot: HouseholdSnapshot, day: CivilDay, today: CivilDay) -> [DailyChore] {
+        dailyList(day: day, projection: ChoreProjection(snapshot: snapshot, today: today))
+    }
+
+    static func dailyList(day: CivilDay, projection: ChoreProjection) -> [DailyChore] {
+        let snapshot = projection.snapshot
+        let today = projection.today
         guard let household = snapshot.household else { return [] }
         let weekday = household.calendar.component(.weekday, from: day.date(in: household.calendar))
         let choreIDs = Set(snapshot.revisions.map(\.choreID))
-        let swaps = SwapRules.project(snapshot: snapshot, today: today)
+        let swaps = projection.swaps
         return choreIDs.flatMap { choreID -> [DailyChore] in
             guard let revision = snapshot.configuration(choreID: choreID, on: day) else { return [] }
             let recorded = snapshot.recordedAssignments.filter { $0.choreID == choreID && $0.day == day }
@@ -190,7 +216,9 @@ enum ChoreRules {
             if revision.schedulingMode == .asNeeded {
                 // Resolve competing opens before filtering to the requested civil day.
                 // Otherwise an older losing open can reappear in last week’s allowance.
-                let projected = snapshot.asNeededProjection(choreID: choreID, through: max(day, today)).occurrences.filter {
+                let accepted = day <= today ? projection.asNeeded(choreID)
+                    : snapshot.asNeededProjection(choreID: choreID, through: day)
+                let projected = accepted.occurrences.filter {
                     $0.day == day && $0.revisionID == revision.id && $0.status != .withdrawn
                 }
                 let membersByID = Dictionary(uniqueKeysWithValues: snapshot.members.map { ($0.id, $0) })
@@ -215,7 +243,7 @@ enum ChoreRules {
                         historicalContributions: [], excusedMemberIDs: excusedIDs,
                         occurrenceDisposition: nil, occurrenceID: occurrence.id,
                         asNeededStatus: occurrence.status, isActiveOccurrence: true,
-                        isDeleted: false, today: today
+                        isDeleted: false, today: today, deletionLocked: snapshot.deletedChoreIDs.contains(choreID)
                     )
                 }
             }
@@ -253,7 +281,7 @@ enum ChoreRules {
                               occurrenceDisposition: notNeeded ? disposition : nil,
                               occurrenceID: nil, asNeededStatus: nil,
                               isActiveOccurrence: occurrenceExists, isDeleted: false,
-                              today: today)]
+                              today: today, deletionLocked: snapshot.deletedChoreIDs.contains(choreID))]
         }.sorted {
             let titleOrder = $0.configuration.title.localizedStandardCompare($1.configuration.title)
             if titleOrder != .orderedSame { return titleOrder == .orderedAscending }

@@ -17,6 +17,7 @@ struct FamilyActivityView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    ChoreSyncStatus()
                     if items.isEmpty {
                         ContentUnavailableView("You're all caught up", systemImage: "bubble.left.and.bubble.right",
                                                description: Text("New chore requests and family updates will appear here."))

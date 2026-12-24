@@ -453,6 +453,7 @@ struct HouseholdSnapshot: Equatable {
     var recordedAssignments: [DatedCompletion] = []
     var occurrenceDispositions: [ChoreOccurrenceDisposition] = []
     var alternatingTurnAdvances: [AlternatingTurnAdvance] = []
+    private(set) var deletedChoreIDs: Set<UUID> = []
     var choreDeletions: [ChoreDeletion] = []
     var occurrenceAwareChoreDeletions: [OccurrenceAwareChoreDeletion] = []
     private(set) var creatorMemberID: UUID?
@@ -499,7 +500,6 @@ struct HouseholdSnapshot: Equatable {
         var invitationsByID: [UUID: FamilyInvitation] = [:]
         var claimsByInvitationID: [UUID: InvitationClaim] = [:]
         var revocationsByInvitationID: [UUID: InvitationRevocation] = [:]
-        var deletedChoreIDs: Set<UUID> = []
         orderedFacts = facts.sorted(by: HouseholdFact.precedes)
         for fact in orderedFacts {
             switch fact.body {

@@ -61,6 +61,24 @@ final class DailySyncTests: XCTestCase {
         XCTAssertEqual(family.store.dailyList().first?.state(for: family.hanna.id), .done)
     }
 
+    func testNestedSynchronizationClearsRecoveredQuotaFeedback() async throws {
+        let server = TestCloudServer()
+        let family = try TestFamily(transport: TestTransport(server: server, account: "owner"))
+        let store = family.store
+        try await store.connect()
+        _ = try family.chore()
+        server.failUploadAfter = 0
+        server.uploadFailure = CKError(.quotaExceeded)
+        await store.refresh()
+        XCTAssertEqual(store.syncFeedback.warning, CloudFailure.storageMessage)
+        XCTAssertNotNil(store.syncFeedback.retryAt)
+        server.failUploadAfter = nil
+        _ = try await store.createChildInvitation(memberID: family.hanna.id)
+        XCTAssertNil(store.syncFeedback.warning)
+        XCTAssertNil(store.syncFeedback.retryAt)
+        XCTAssertFalse(ChoreSyncStatus.isVisible(in: store))
+    }
+
     func testStaleCompletionDoesNotFallThroughToReplacement() throws {
         let family = try TestFamily()
         let store = family.store

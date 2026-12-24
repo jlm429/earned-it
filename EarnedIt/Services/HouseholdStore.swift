@@ -1150,6 +1150,7 @@ final class HouseholdStore {
             throw HouseholdError.completionLocked
         }
         guard let actor = selectedMember else { throw HouseholdError.permission }
+        guard !snapshot.deletedChoreIDs.contains(choreID) else { throw HouseholdError.unavailableDay }
         let matches = dailyList(on: date).filter { $0.choreID == choreID }
         let preferredOccurrenceID = occurrenceID ?? snapshot.asNeededProjection(
             choreID: choreID, through: day
@@ -1210,14 +1211,10 @@ final class HouseholdStore {
 
     func puntProjection(for chore: DailyChore) -> PuntProjection? {
         guard chore.configuration.mode == .alternating else { return nil }
-        let original: UUID?
-        if let occurrenceID = chore.occurrenceID {
-            original = snapshot.asNeededProjection(choreID: chore.choreID, through: chore.day)
-                .occurrences.first { $0.id == occurrenceID }?.assignedMemberID
-        } else {
-            original = ChoreRules.rotationOwner(choreID: chore.choreID, on: chore.day, snapshot: snapshot)?.id
+        let projection = ChoreProjection(snapshot: snapshot, today: day)
+        guard let original = PuntRules.originalOwner(scope: PuntRules.scope(for: chore), projection: projection) else {
+            return nil
         }
-        guard let original else { return nil }
         return PuntRules.project(scope: PuntRules.scope(for: chore), originalOwnerID: original,
                                  snapshot: snapshot, today: day)
     }
@@ -4949,6 +4946,9 @@ final class HouseholdStore {
                 }
                 // Only acknowledge the immutable batch actually submitted.
                 try repository.commit(facts: pending, uploaded: true)
+            }
+            if !routine, session.location == location, syncFeedback.location == location {
+                syncFeedback.reset()
             }
             lastSyncedAt = clock()
             syncMessage = "Up to date"

@@ -22,7 +22,7 @@ struct OutstandingChore: Identifiable {
 
 extension DailyChore {
     var outstanding: [OutstandingChore] {
-        guard isActiveOccurrence, !isDeleted, !isNotNeeded, !isFullyComplete, day <= today else { return [] }
+        guard isActiveOccurrence, !isDeleted, !deletionLocked, !isNotNeeded, !isFullyComplete, day <= today else { return [] }
         return remainingMembers.filter { !isExcused($0.id) }.map { OutstandingChore(chore: self, member: $0) }
     }
 }
@@ -53,10 +53,11 @@ struct AsNeededAssignment: Identifiable {
 extension HouseholdStore {
     func choreDays(ending end: CivilDay) -> [ParentChoreDay] {
         guard let household, let parent = selectedMember, parent.role == .parent else { return [] }
+        let projection = ChoreProjection(snapshot: snapshot, today: day)
         return (0..<7).compactMap { offset in
             let date = min(end, day).adding(days: -offset, calendar: calendar)
             guard date >= household.createdDay else { return nil }
-            let rows = dailyList(on: date.date(in: calendar))
+            let rows = ChoreRules.dailyList(day: date, projection: projection)
             return ParentChoreDay(id: date, chores: ChoreRules.visibleList(rows, to: parent))
         }
     }
@@ -84,23 +85,31 @@ extension HouseholdStore {
 
     var familyChores: [AsNeededAssignment] {
         guard selectedMember?.role == .parent else { return [] }
-        return Set(snapshot.revisions.map(\.choreID)).compactMap { assignment(for: $0) }.sorted {
+        let ids = Set(snapshot.revisions.lazy.filter { $0.schedulingMode == .asNeeded }.map(\.choreID))
+        return ids.compactMap { assignment(for: $0) }.sorted {
             let order = $0.revision.title.localizedStandardCompare($1.revision.title)
             return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
         }
     }
 
     func assignment(for id: UUID) -> AsNeededAssignment? {
-        guard let revision = snapshot.configuration(choreID: id, on: day),
+        assignment(for: id, projection: snapshot.asNeededProjection(choreID: id, through: day))
+    }
+
+    func assignment(for id: UUID, projection: AsNeededControlProjection) -> AsNeededAssignment? {
+        guard var revision = snapshot.configuration(choreID: id, on: day),
               revision.schedulingMode == .asNeeded, !revision.isArchived,
               !snapshot.isChoreDeleted(id, on: day) else { return nil }
-        let projection = snapshot.asNeededProjection(choreID: id, through: day)
         let members: [FamilyMember]
         if let open = projection.openOccurrence {
+            guard let original = snapshot.revisions.first(where: { $0.id == open.revisionID }) else { return nil }
+            revision = original
             let assigned = open.responsibilityOwnerID ?? open.assignedMemberID
             members = (assigned.map { [$0] } ?? open.eligibleMemberIDs).compactMap { snapshot.member($0) }
         } else if revision.mode == .alternating {
-            members = nextAlternatingOwner(choreID: id).map { [$0] } ?? []
+            let owner = ChoreRules.expectedAsNeededOwner(choreID: id, on: day, snapshot: snapshot,
+                                                       projection: projection)
+            members = owner.flatMap { snapshot.member($0) }.map { [$0] } ?? []
         } else {
             members = ChoreRules.eligibleMembers(for: revision, on: day, snapshot: snapshot)
         }

@@ -22,7 +22,8 @@ enum FamilyActivityRules {
         func recipients(_ revision: ChoreRevision, on day: CivilDay) -> Set<UUID> {
             Set(ChoreRules.eligibleMembers(for: revision, on: day, snapshot: snapshot).map(\.id))
         }
-        let swaps = SwapRules.project(snapshot: snapshot, today: today)
+        let projection = ChoreProjection(snapshot: snapshot, today: today)
+        let swaps = projection.swaps
         var nudgeIDs: Set<UUID> = []
         return snapshot.orderedFacts.reversed().compactMap { fact in
             var activityID = fact.id
@@ -42,7 +43,7 @@ enum FamilyActivityRules {
                 day = award.day
             case .choreNudge(let nudge) where author?.role == .parent:
                 guard nudge.scope.day == today,
-                      let chore = ChoreRules.dailyList(snapshot: snapshot, day: today, today: today).first(where: {
+                      let chore = ChoreRules.dailyList(day: today, projection: projection).first(where: {
                           nudge.matches($0)
                       }), FamilyExtrasRules.nudgeTargets(for: chore).contains(where: { $0.id == nudge.memberID })
                 else { return nil }
@@ -82,8 +83,8 @@ enum FamilyActivityRules {
             case .asNeededOccurrence(let occurrence):
                 guard author?.role == .parent,
                       let revision = snapshot.revisions.first(where: { $0.id == occurrence.revisionID }),
-                      snapshot.asNeededProjection(choreID: occurrence.choreID, through: occurrence.day)
-                        .occurrences.contains(where: { $0.id == occurrence.id }) else { return nil }
+                      projection.asNeeded(occurrence.choreID)
+                        .occurrences.contains(where: { $0.activationFactID == fact.id }) else { return nil }
                 targets = recipients(revision, on: occurrence.day)
                 title = "Chore available"
                 detail = "\(revision.title) is available today."
@@ -92,6 +93,10 @@ enum FamilyActivityRules {
             case .occurrence(let occurrence):
                 guard author?.role == .parent,
                       let revision = snapshot.revisions.first(where: { $0.id == occurrence.revisionID }) else { return nil }
+                if revision.schedulingMode == .asNeeded,
+                   !projection.asNeeded(occurrence.choreID).occurrences.contains(where: { $0.activationFactID == fact.id }) {
+                    return nil
+                }
                 targets = recipients(revision, on: occurrence.day)
                 title = occurrence.state == .available ? "Chore available" : "Chore not needed"
                 detail = "\(revision.title): \(occurrence.state == .available ? "available" : "not needed") on \(occurrence.day)."
@@ -106,8 +111,8 @@ enum FamilyActivityRules {
             case .asNeededOccurrenceResolution(let resolution):
                 guard author?.role == .parent,
                       let revision = snapshot.revisions.first(where: { $0.id == resolution.revisionID }),
-                      snapshot.asNeededProjection(choreID: resolution.choreID, through: resolution.day)
-                        .occurrences.contains(where: { $0.id == resolution.occurrenceID && $0.status == .withdrawn }) else { return nil }
+                      projection.asNeeded(resolution.choreID)
+                        .occurrences.contains(where: { $0.closureFactID == fact.id && $0.status == .withdrawn }) else { return nil }
                 targets = recipients(revision, on: resolution.day)
                 title = "Chore withdrawn"
                 detail = "\(revision.title) is no longer needed on \(resolution.day)."
@@ -115,7 +120,7 @@ enum FamilyActivityRules {
             case .asNeededTurnAdvance(let advance):
                 guard author?.role == .parent,
                       let revision = snapshot.revisions.first(where: { $0.id == advance.revisionID }),
-                      snapshot.asNeededProjection(choreID: advance.choreID, through: advance.day)
+                      projection.asNeeded(advance.choreID)
                         .turnAdvances.contains(where: { $0.factID == fact.id }) else { return nil }
                 targets = recipients(revision, on: advance.day)
                 title = "Turn skipped"
@@ -135,10 +140,10 @@ enum FamilyActivityRules {
                 detail = "Your parent removed \(revision.title). Recorded history is kept."
                 day = deletion.day
             case .puntRequest(let request):
-                guard let ownerID = PuntRules.originalOwner(scope: request.scope, snapshot: snapshot) else { return nil }
-                let projection = PuntRules.project(scope: request.scope, originalOwnerID: ownerID,
+                guard let ownerID = PuntRules.originalOwner(scope: request.scope, projection: projection) else { return nil }
+                let punts = PuntRules.project(scope: request.scope, originalOwnerID: ownerID,
                                                    snapshot: snapshot, today: today)
-                guard let projected = projection.requests.first(where: { $0.id == fact.id }) else { return nil }
+                guard let projected = punts.requests.first(where: { $0.id == fact.id }) else { return nil }
                 targets = [request.requesterID, request.recipientID]
                 title = "Earlier turn request"
                 let chore = snapshot.revisions.first { $0.id == request.scope.revisionID }?.title ?? "Chore"
@@ -148,7 +153,7 @@ enum FamilyActivityRules {
             case .puntDecision(let decision):
                 guard let source = snapshot.orderedFacts.first(where: { $0.id == decision.requestFactID }),
                       case .puntRequest(let request) = source.body,
-                      let ownerID = PuntRules.originalOwner(scope: request.scope, snapshot: snapshot),
+                      let ownerID = PuntRules.originalOwner(scope: request.scope, projection: projection),
                       let projected = PuntRules.project(scope: request.scope, originalOwnerID: ownerID,
                                                         snapshot: snapshot).requests.first(where: {
                           $0.id == source.id && $0.decisionFactID == fact.id
@@ -158,15 +163,20 @@ enum FamilyActivityRules {
                 detail = "\(name(decision.memberID)) \(projected.status.rawValue) the turn request."
                 day = request.scope.day
             case .completion(let completion):
+                if snapshot.revisions.first(where: { $0.id == completion.revisionID })?.schedulingMode == .asNeeded,
+                   !projection.asNeeded(completion.choreID).occurrences.contains(where: {
+                       $0.contributionFactIDs[completion.memberID] == fact.id
+                   }) { return nil }
                 targets = author?.role == .parent ? [completion.memberID] : parents(on: completion.day)
                 title = author?.role == .parent ? "Chore updated" : "Chore progress"
                 let chore = snapshot.revisions.first { $0.id == completion.revisionID }?.title ?? "Chore"
                 detail = "\(name(completion.recordedByMemberID)) marked \(chore) \(completion.state.rawValue.lowercased()) for \(name(completion.memberID)) on \(completion.day)."
                 day = completion.day
             case .asNeededOccurrenceCompletion(let completion):
-                let projected = snapshot.asNeededProjection(choreID: completion.choreID, through: completion.day)
+                let projected = projection.asNeeded(completion.choreID)
                 guard projected.occurrences.contains(where: {
-                    $0.id == completion.occurrenceID && $0.contributions[completion.memberID] == completion.datedCompletion
+                    $0.id == completion.occurrenceID && $0.contributionFactIDs[completion.memberID] == fact.id
+                        && $0.contributions[completion.memberID] == completion.datedCompletion
                 }) else { return nil }
                 targets = author?.role == .parent ? [completion.memberID] : parents(on: completion.day)
                 title = author?.role == .parent ? "Chore updated" : "Chore progress"

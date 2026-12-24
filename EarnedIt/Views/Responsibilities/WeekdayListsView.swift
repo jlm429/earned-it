@@ -61,19 +61,6 @@ struct AsNeededConfigurationView: View {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    private func todayOccurrences(_ chore: ChoreRevision) -> [DailyChore] {
-        store.dailyList().filter { $0.choreID == chore.choreID && $0.isAsNeededOccurrence }
-    }
-
-    private func openOccurrence(_ chore: ChoreRevision) -> DailyChore? {
-        guard let projected = store.snapshot.asNeededProjection(
-            choreID: chore.choreID, through: store.day
-        ).openOccurrence else { return nil }
-        return store.dailyList(on: projected.day.date(in: store.calendar)).first {
-            $0.occurrenceID == projected.id
-        }
-    }
-
     private func presentActionError(_ error: Error) {
         if !CloudFailure(error).codes.isEmpty, ChoreSyncStatus.isVisible(in: store) { return }
         store.errorMessage = error.userFacingDescription
@@ -84,25 +71,35 @@ struct AsNeededConfigurationView: View {
     }
 
     var body: some View {
+        let projection = ChoreProjection(snapshot: store.snapshot, today: store.day)
         List {
             if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
             Section {
                 ForEach(chores) { chore in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(chore.title).font(.headline)
-                        Text(chore.mode.title).font(.subheadline).foregroundStyle(.secondary)
-                        if chore.effectiveDay > store.day {
+                        let accepted = projection.asNeeded(chore.choreID)
+                        let assignment = store.assignment(for: chore.choreID, projection: accepted)
+                        let open = accepted.openOccurrence.flatMap { occurrence in
+                            ChoreRules.dailyList(day: occurrence.day, projection: projection).first {
+                                $0.occurrenceID == occurrence.id
+                            }
+                        }
+                        let displayed = open?.configuration ?? assignment?.revision ?? chore
+                        Text(displayed.title).font(.headline)
+                        Text(displayed.mode.title).font(.subheadline).foregroundStyle(.secondary)
+                        if displayed.effectiveDay > store.day {
                             Text("Starts tomorrow").font(.caption).foregroundStyle(.secondary)
                         }
-                        let occurrences = todayOccurrences(chore)
-                        let completedCount = occurrences.filter { $0.asNeededStatus == .completed }.count
+                        let completedCount = accepted.occurrences.filter {
+                            $0.day == store.day && $0.status == .completed
+                        }.count
                         if completedCount > 0 {
                             Label("Completed \(completedCount) \(completedCount == 1 ? "time" : "times") today",
                                   systemImage: "checkmark.circle.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.green)
                         }
-                        if let occurrence = openOccurrence(chore) {
+                        if let occurrence = open {
                             let owner = occurrence.turnOwner?.displayName
                             let openDay = AppCalendar.displayDay(occurrence.day, calendar: store.calendar)
                             let availability = occurrence.day == store.day ? "Available Now"
@@ -119,27 +116,23 @@ struct AsNeededConfigurationView: View {
                             }
                             .buttonStyle(.bordered)
                             .disabled(!occurrence.completedMembers.isEmpty || updatingChoreID != nil)
-                            .accessibilityIdentifier("withdraw-availability-\(chore.title.accessibilitySlug)")
+                            .accessibilityIdentifier("withdraw-availability-\(displayed.title.accessibilitySlug)")
                             if !occurrence.completedMembers.isEmpty {
                                 Text("Correct completed contributions before withdrawing.")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
-                        } else {
-                            if chore.mode == .alternating,
-                               let next = store.nextAlternatingOwner(choreID: chore.choreID) {
+                        } else if let assignment, assignment.open == nil {
+                            if displayed.mode == .alternating, let next = assignment.members.first {
                                 Label("Whose Turn: \(next.displayName)", systemImage: "person.fill")
                                     .font(.subheadline.weight(.semibold))
-                                    .accessibilityIdentifier("next-turn-\(chore.title.accessibilitySlug)")
+                                    .accessibilityIdentifier("next-turn-\(displayed.title.accessibilitySlug)")
                             }
-                            if let assignment = store.assignment(for: chore.choreID),
-                               assignment.revision.id == chore.id {
-                                AssignChoreButton(assignment: assignment,
-                                    title: completedCount > 0 ? "Make Available Again" : "Make Available")
-                                    .disabled(updatingChoreID != nil)
-                            }
-                            if chore.mode == .alternating,
-                               let next = store.nextAlternatingOwner(choreID: chore.choreID),
-                               Set(ChoreRules.eligibleMembers(for: chore, on: store.day,
+                            AssignChoreButton(assignment: assignment,
+                                title: completedCount > 0 ? "Make Available Again" : "Make Available")
+                                .disabled(updatingChoreID != nil)
+                            if displayed.mode == .alternating,
+                               let next = assignment.members.first,
+                               Set(ChoreRules.eligibleMembers(for: displayed, on: store.day,
                                                              snapshot: store.snapshot).map(\.id)).count > 1 {
                                 Button("Skip \(next.displayName)", systemImage: "arrow.right.circle") {
                                     guard updatingChoreID == nil else { return }
@@ -155,10 +148,10 @@ struct AsNeededConfigurationView: View {
                                 }
                                 .buttonStyle(.bordered)
                                 .disabled(updatingChoreID != nil)
-                                .accessibilityIdentifier("skip-next-\(chore.title.accessibilitySlug)")
+                                .accessibilityIdentifier("skip-next-\(displayed.title.accessibilitySlug)")
                             }
                         }
-                        if !hasEligibleChildrenToday(chore) {
+                        if open == nil && !hasEligibleChildrenToday(displayed) {
                             Text("No eligible children today").font(.caption).foregroundStyle(.secondary)
                         }
                         Menu {

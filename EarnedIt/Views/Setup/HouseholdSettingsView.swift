@@ -36,7 +36,7 @@ struct HouseholdSettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("This Device") {
-                    if SyncStatusView.isVisible(in: store) { SyncStatusView() }
+                    if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
                     Text(store.session.location == nil
                          ? "This family is saved only on this device. Invite a family member from Manage Family to begin sharing."
                          : "Family changes synchronize through the invited household in iCloud.")
@@ -66,7 +66,7 @@ struct HouseholdSettingsView: View {
         .onChange(of: store.household?.name) { _, name in
             if let name { familyName = name }
         }
-        .refreshable { await refreshFamily() }
+        .refreshable { await store.refresh() }
         .themedListBackground()
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
@@ -80,11 +80,6 @@ struct HouseholdSettingsView: View {
                  ? "This continues the deletion already started for this family. It cannot be undone."
                  : "This permanently deletes the entire family for everyone. All chores, profiles, completion history, invitations, memberships, cloud shares, and local data will be removed. This cannot be undone.")
         }
-    }
-
-    private func refreshFamily() async {
-        do { try await store.synchronize() }
-        catch { store.errorMessage = error.localizedDescription }
     }
 
     private func renameFamily() {

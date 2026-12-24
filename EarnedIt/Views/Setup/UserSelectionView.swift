@@ -34,13 +34,13 @@ struct UserSelectionView: View {
                     if store.profiles.isEmpty {
                         invitationAccess
                     }
-                    if SyncStatusView.isVisible(in: store) { SyncStatusView() }
+                    if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
                 }
                 .padding(20)
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable { await refreshFamily() }
+            .refreshable { await store.refresh() }
             .background(AppTheme.canvas)
             .navigationTitle("Profiles")
             .toolbar {
@@ -107,43 +107,5 @@ struct UserSelectionView: View {
             do { try await store.redeemInvitation(text) }
             catch { store.errorMessage = error.localizedDescription }
         }
-    }
-
-    private func refreshFamily() async {
-        do { try await store.synchronize() }
-        catch { store.errorMessage = error.localizedDescription }
-    }
-}
-
-struct SyncStatusView: View {
-    @Environment(HouseholdStore.self) private var store
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if store.session.location != nil && shouldShowStatus {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(store.syncMessage, systemImage: store.cloudAccessBlocked ? "exclamationmark.icloud" : "icloud")
-                        .font(.footnote).foregroundStyle(AppTheme.secondaryText)
-                        .accessibilityIdentifier("sync-status")
-                    if !store.rejectedChanges.isEmpty {
-                        Text("\(store.rejectedChanges.count) changes are saved on this device but not shared. Ask a parent to restore access, then pull down to check again. Removed profiles need parent review.")
-                            .font(.caption).foregroundStyle(AppTheme.secondaryText)
-                            .accessibilityIdentifier("rejected-changes")
-                    }
-                    if store.pendingCount > 0 { Text("\(store.pendingCount) changes waiting to sync").font(.caption).foregroundStyle(AppTheme.secondaryText) }
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-            }
-        }
-    }
-
-    private var shouldShowStatus: Bool { Self.isVisible(in: store) }
-
-    static func isVisible(in store: HouseholdStore) -> Bool {
-        store.session.location != nil && (store.isSyncing || store.cloudAccessBlocked || store.cloudIsReadOnly
-            || store.syncMessage == "Sync needs attention. Changes are kept."
-            || store.pendingCount > 0 || !store.rejectedChanges.isEmpty)
     }
 }

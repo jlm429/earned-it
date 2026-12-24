@@ -19,6 +19,7 @@ struct ProjectedAsNeededOccurrence: Equatable, Identifiable {
     let isLegacy: Bool
     var status: AsNeededOccurrenceStatus
     var contributions: [UUID: DatedCompletion]
+    var contributionFactIDs: [UUID: UUID] = [:]
     var closureFactID: UUID?
     var consumedTurn: Bool
 
@@ -73,6 +74,20 @@ extension HouseholdSnapshot {
 
         var result = AsNeededControlProjection()
         var openIndex: Int?
+        var duplicateClosures: [UUID: UUID] = [:]
+
+        func matchesHead(_ expected: UUID?) -> Bool {
+            (expected.flatMap { duplicateClosures[$0] } ?? expected) == result.controlHeadID
+        }
+
+        func isDuplicateDone(_ memberID: UUID, at index: Int, factID: UUID) -> Bool {
+            let occurrence = result.occurrences[index]
+            guard occurrence.contributions[memberID]?.state == .done else { return false }
+            if let closure = occurrence.closureFactID, closure == occurrence.contributionFactIDs[memberID] {
+                duplicateClosures[factID] = closure
+            }
+            return true
+        }
 
         func winningRevisionMatches(_ revisionID: UUID, on occurrenceDay: CivilDay) -> Bool {
             configuration(choreID: choreID, on: occurrenceDay)?.id == revisionID
@@ -134,6 +149,10 @@ extension HouseholdSnapshot {
                       let occurrenceIndex = result.occurrences.lastIndex(where: {
                           $0.day == legacy.day && $0.revisionID == legacy.revisionID && $0.isLegacy
                       }) else { continue }
+                if legacy.state == .done, isDuplicateDone(legacy.memberID, at: occurrenceIndex, factID: fact.id) {
+                    continue
+                }
+                result.occurrences[occurrenceIndex].contributionFactIDs[legacy.memberID] = fact.id
                 result.occurrences[occurrenceIndex].contributions[legacy.memberID] = legacy
                 if result.occurrences[occurrenceIndex].isFullyComplete {
                     result.occurrences[occurrenceIndex].status = .completed
@@ -161,7 +180,7 @@ extension HouseholdSnapshot {
             case .asNeededOccurrence(let occurrence):
                 guard index > capabilityIndex,
                       occurrence.choreID == choreID, occurrence.day <= day,
-                      occurrence.expectedControlHeadID == result.controlHeadID,
+                      matchesHead(occurrence.expectedControlHeadID),
                       openIndex == nil,
                       winningRevisionMatches(occurrence.revisionID, on: occurrence.day),
                       let revision = revisions.first(where: { $0.id == occurrence.revisionID }) else { continue }
@@ -203,6 +222,9 @@ extension HouseholdSnapshot {
                 guard contributionEligible.contains(completion.memberID),
                       completion.eligibleMemberIDs == contributionEligible,
                       occurrence.status != .withdrawn else { continue }
+                if completion.state == .done, isDuplicateDone(completion.memberID, at: occurrenceIndex, factID: fact.id) {
+                    continue
+                }
                 let wasCompleted = result.occurrences[occurrenceIndex].status == .completed
                 let hadDependentControl = wasCompleted
                     && result.controlHeadID != result.occurrences[occurrenceIndex].closureFactID
@@ -215,6 +237,7 @@ extension HouseholdSnapshot {
                         recordedByMemberID: completion.recordedByMemberID
                     )
                 }
+                result.occurrences[occurrenceIndex].contributionFactIDs[completion.memberID] = fact.id
                 result.occurrences[occurrenceIndex].contributions[completion.memberID] = projectedCompletion
                 if result.occurrences[occurrenceIndex].isFullyComplete {
                     result.occurrences[occurrenceIndex].status = .completed
@@ -252,13 +275,14 @@ extension HouseholdSnapshot {
                       }),
                       !hasLaterDone(for: result.occurrences[occurrenceIndex], after: index) else { continue }
                 result.occurrences[occurrenceIndex].status = .withdrawn
+                result.occurrences[occurrenceIndex].closureFactID = fact.id
                 openIndex = nil
                 result.controlHeadID = fact.id
 
             case .asNeededTurnAdvance(let advance):
                 guard index > capabilityIndex,
                       advance.choreID == choreID, advance.day <= day,
-                      advance.expectedControlHeadID == result.controlHeadID,
+                      matchesHead(advance.expectedControlHeadID),
                       openIndex == nil,
                       winningRevisionMatches(advance.revisionID, on: advance.day),
                       ChoreRules.expectedAsNeededOwner(choreID: choreID, on: advance.day,
