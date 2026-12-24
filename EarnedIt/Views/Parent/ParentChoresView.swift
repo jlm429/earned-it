@@ -38,7 +38,7 @@ struct FamilyChoresView: View {
 
     private func summary(_ assignment: AsNeededAssignment) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(assignment.revision.title).font(.headline)
+            Text(assignment.displayTitle).font(.headline)
             Text(assignment.label).font(.subheadline).foregroundStyle(AppTheme.secondaryText)
             if let open = assignment.open, open.day < store.day {
                 Text(AppCalendar.displayDay(open.day, calendar: store.calendar))
@@ -55,6 +55,7 @@ struct FamilyChoresView: View {
         if let open = assignment.open {
             if open.day < store.day {
                 NavigationLink("Review") { ChoreHistoryView(ending: open.day) }
+                    .accessibilityLabel(assignment.displayTitle == assignment.revision.title ? "Review" : "Review \(assignment.displayTitle)")
                     .buttonStyle(.bordered).controlSize(.large)
             }
         } else {
@@ -140,7 +141,7 @@ struct OutstandingChoreRow: View {
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(item.chore.configuration.title).font(.headline)
+            Text(item.chore.displayTitle).font(.headline)
             Text(item.anyOne ? "\(item.member.displayName) · Any one child" : item.member.displayName)
                 .font(.subheadline)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -164,7 +165,7 @@ struct OutstandingChoreRow: View {
         }
         .buttonStyle(.bordered).controlSize(.large)
         .disabled(store.cloudIsReadOnly || store.cloudAccessBlocked)
-        .accessibilityLabel("Mark \(item.chore.configuration.title) done for \(item.member.displayName), \(date)")
+        .accessibilityLabel("Mark \(item.chore.displayTitle) done for \(item.member.displayName), \(date)")
         .accessibilityIdentifier("complete-\(item.chore.configuration.title.accessibilitySlug)-\(item.member.displayName.accessibilitySlug)-\(item.chore.day)-\(item.chore.id)")
     }
 }

@@ -20,6 +20,19 @@ struct OutstandingChore: Identifiable {
     var anyOne: Bool { chore.configuration.mode == .anyOne }
 }
 
+extension ChoreRevision {
+    func assignmentTitle(number: Int?) -> String {
+        guard let number else { return title }
+        return "\(title) · Assignment \(number)"
+    }
+}
+
+extension AsNeededControlProjection {
+    func assignments(on day: CivilDay, revisionID: UUID) -> [ProjectedAsNeededOccurrence] {
+        occurrences.filter { $0.day == day && $0.revisionID == revisionID && $0.status != .withdrawn }
+    }
+}
+
 extension DailyChore {
     var outstanding: [OutstandingChore] {
         guard isActiveOccurrence, !isDeleted, !deletionLocked, !isNotNeeded, !isFullyComplete, day <= today else { return [] }
@@ -35,6 +48,7 @@ struct ParentChoreDay: Identifiable {
 
 struct AsNeededAssignment: Identifiable {
     let revision: ChoreRevision
+    let displayTitle: String
     let day: CivilDay
     let controlHead: UUID?
     let open: ProjectedAsNeededOccurrence?
@@ -134,7 +148,9 @@ extension HouseholdStore {
         } else {
             members = ChoreRules.eligibleMembers(for: revision, on: day, snapshot: snapshot)
         }
-        return AsNeededAssignment(revision: revision, day: day, controlHead: projection.controlHeadID,
+        let count = projection.openOccurrence.map { projection.assignments(on: $0.day, revisionID: revision.id).count } ?? 0
+        return AsNeededAssignment(revision: revision, displayTitle: revision.assignmentTitle(number: count > 1 ? count : nil),
+                                  day: day, controlHead: projection.controlHeadID,
                                   open: projection.openOccurrence, members: members)
     }
 }

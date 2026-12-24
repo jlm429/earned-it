@@ -36,6 +36,8 @@ struct DailyChore: Identifiable, Equatable {
     let isDeleted: Bool
     let today: CivilDay
     var deletionLocked = false
+    var assignmentNumber: Int?
+    var displayTitle: String { configuration.assignmentTitle(number: assignmentNumber) }
 
     var id: UUID { occurrenceID ?? configuration.choreID }
     var choreID: UUID { configuration.choreID }
@@ -231,14 +233,12 @@ enum ChoreRules {
                 // Resolve competing opens before filtering to the requested civil day.
                 // Otherwise an older losing open can reappear in last week’s allowance.
                 let accepted = projection.asNeeded(choreID, on: day)
-                let projected = accepted.occurrences.filter {
-                    $0.day == day && $0.revisionID == revision.id && $0.status != .withdrawn
-                }
+                let projected = accepted.assignments(on: day, revisionID: revision.id)
                 let membersByID = Dictionary(uniqueKeysWithValues: snapshot.members.map { ($0.id, $0) })
                 let excusedIDs = Set(snapshot.excuses.filter {
                     $0.day == day && $0.isExcused
                 }.map(\.memberID))
-                return projected.compactMap { occurrence in
+                return projected.enumerated().compactMap { index, occurrence in
                     let ownerID = occurrence.responsibilityOwnerID ?? occurrence.assignedMemberID ?? (revision.mode == .alternating
                         ? alternatingOwner(choreID: choreID, on: occurrence.day, snapshot: snapshot,
                                            calendar: household.calendar, asNeededProjection: accepted, swaps: swaps)?.id : nil)
@@ -256,7 +256,8 @@ enum ChoreRules {
                         historicalContributions: [], excusedMemberIDs: excusedIDs,
                         occurrenceDisposition: nil, occurrenceID: occurrence.id,
                         asNeededStatus: occurrence.status, isActiveOccurrence: true,
-                        isDeleted: false, today: today, deletionLocked: snapshot.deletedChoreIDs.contains(choreID)
+                        isDeleted: false, today: today, deletionLocked: snapshot.deletedChoreIDs.contains(choreID),
+                        assignmentNumber: projected.count > 1 ? index + 1 : nil
                     )
                 }
             }
@@ -297,7 +298,7 @@ enum ChoreRules {
         }.sorted {
             let titleOrder = $0.configuration.title.localizedStandardCompare($1.configuration.title)
             if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
-            return $0.id.uuidString < $1.id.uuidString
+            return $0.choreID.uuidString < $1.choreID.uuidString
         }
     }
 

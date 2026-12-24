@@ -15,6 +15,7 @@ struct ParentDashboardView: View {
             dashboard(reader)
         }
         .background(AppTheme.canvas)
+        .choreSyncInset(in: store)
         .navigationTitle("Today")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -38,7 +39,7 @@ struct ParentDashboardView: View {
                 } else {
                     HStack(spacing: 12) { management; history }
                 }
-                ChoreSyncStatus()
+                if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
                 if let review = store.assignmentReview {
                     SectionCard(tint: AppTheme.warning) {
                         VStack(alignment: .leading, spacing: 8) {

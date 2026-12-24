@@ -4,7 +4,7 @@ struct WeekdayListsView: View {
     @Environment(HouseholdStore.self) private var store
     var body: some View {
         List {
-            if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
+            if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
             Section {
                 NavigationLink("Chore History") { ChoreHistoryView() }
                     .accessibilityIdentifier("chore-history-link")
@@ -39,6 +39,7 @@ struct WeekdayListsView: View {
             }
         }
         .themedListBackground()
+        .choreSyncInset(in: store)
         .navigationTitle("Manage Chores")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("weekday-lists")
@@ -75,7 +76,7 @@ struct AsNeededConfigurationView: View {
                 case .skip(let assignment):
                     return "Couldn’t skip \(assignment.names) for “\(assignment.revision.title)”. \(guidance)"
                 case .withdraw(let chore):
-                    return "Couldn’t withdraw “\(chore.configuration.title)”. \(guidance)"
+                    return "Couldn’t withdraw “\(chore.displayTitle)”. \(guidance)"
                 }
             }
         }
@@ -100,7 +101,7 @@ struct AsNeededConfigurationView: View {
         let projection = ChoreProjection(snapshot: store.snapshot, today: store.day)
         let chores = store.managedAsNeededChores(projection: projection)
         List {
-            if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
+            if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
             Section {
                 ForEach(chores) { chore in
                     VStack(alignment: .leading, spacing: 8) {
@@ -111,7 +112,7 @@ struct AsNeededConfigurationView: View {
                                 $0.occurrenceID == occurrence.id
                             }
                         }
-                        Text(chore.title).font(.headline)
+                        Text(open?.displayTitle ?? chore.title).font(.headline)
                         Text(chore.mode.title).font(.subheadline).foregroundStyle(.secondary)
                         if chore.effectiveDay > store.day {
                             Text("Starts tomorrow").font(.caption).foregroundStyle(.secondary)
@@ -140,6 +141,8 @@ struct AsNeededConfigurationView: View {
                             }
                             .buttonStyle(.bordered)
                             .disabled(!occurrence.completedMembers.isEmpty || updating)
+                            .accessibilityLabel(occurrence.assignmentNumber == nil
+                                ? "Withdraw Availability" : "Withdraw Availability, \(occurrence.displayTitle)")
                             .accessibilityIdentifier("withdraw-availability-\(chore.title.accessibilitySlug)")
                             if !occurrence.completedMembers.isEmpty {
                                 Text("Correct completed contributions before withdrawing.")
@@ -209,6 +212,7 @@ struct AsNeededConfigurationView: View {
                 .background(.regularMaterial)
             }
         }
+        .choreSyncInset(in: store)
         .navigationTitle("As Needed")
         .sheet(isPresented: $addingChore) { ResponsibilityFormView(weekday: .monday, schedulingMode: .asNeeded) }
         .sheet(item: $editing) { chore in ResponsibilityFormView(weekday: chore.weekday, existing: chore) }
@@ -255,7 +259,7 @@ private struct WeekdayConfigurationView: View {
 
     var body: some View {
         List {
-            if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
+            if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
             Section {
                 ForEach(chores) { chore in
                     VStack(alignment: .leading, spacing: 6) {
@@ -279,6 +283,7 @@ private struct WeekdayConfigurationView: View {
             }
         }
         .themedListBackground()
+        .choreSyncInset(in: store)
         .navigationTitle(weekday.title)
         .sheet(isPresented: $addingChore) { ResponsibilityFormView(weekday: weekday) }
         .sheet(item: $editing) { chore in ResponsibilityFormView(weekday: weekday, existing: chore) }

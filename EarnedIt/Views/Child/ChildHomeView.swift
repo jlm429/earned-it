@@ -30,6 +30,7 @@ struct ChildHomeView: View {
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.canvas)
+        .choreSyncInset(in: store)
         .navigationTitle("Today")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await store.refresh() }
@@ -91,7 +92,7 @@ struct ChildHomeView: View {
                     BonusHistoryView(memberID: child.id, week: current)
                 }
             }
-            if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
+            if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
         }
     }
 

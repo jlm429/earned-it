@@ -948,7 +948,7 @@ final class EarnedItUITests: XCTestCase {
         keepScreenshot("daily-parent-home")
         markDone(completion("feed-fish-hanna"))
         tap("make-available-feed-fish")
-        XCTAssertTrue(completion("feed-fish-hanna").waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(completion("feed-fish-hanna"), containing: "Assignment 2"))
         tap("weekday-lists-link")
         XCTAssertTrue(screen("weekday-lists").waitForExistence(timeout: 5))
         keepScreenshot("daily-management")

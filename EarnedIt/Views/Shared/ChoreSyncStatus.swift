@@ -37,10 +37,31 @@ struct ChoreSyncStatus: View {
         return store.syncFeedback.message(hasChanges: store.pendingCount > 0)
     }
 
-    static func isVisible(in store: HouseholdStore) -> Bool {
+    static func isInline(in store: HouseholdStore) -> Bool {
+        store.session.location != nil && store.syncFeedback.location == store.session.location
+            && store.syncFeedback.stage != .silent && !isPinned(in: store)
+    }
+
+    static func isPinned(in store: HouseholdStore) -> Bool {
         guard let location = store.session.location else { return false }
-        if store.cloudAccessBlocked || store.cloudIsReadOnly || !store.rejectedChanges.isEmpty { return true }
-        return store.syncFeedback.location == location
-            && (store.syncFeedback.stage != .silent || store.syncFeedback.warning != nil)
+        return store.cloudIsReadOnly || store.cloudAccessBlocked || !store.rejectedChanges.isEmpty
+            || (store.syncFeedback.location == location && store.syncFeedback.warning != nil)
+    }
+
+    static func isVisible(in store: HouseholdStore) -> Bool {
+        isPinned(in: store) || isInline(in: store)
+    }
+}
+
+extension View {
+    func choreSyncInset(in store: HouseholdStore, enabled: Bool = true) -> some View {
+        safeAreaInset(edge: .top, spacing: 0) {
+            if enabled && ChoreSyncStatus.isPinned(in: store) {
+                ChoreSyncStatus()
+                    .frame(maxWidth: 700)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+            }
+        }
     }
 }

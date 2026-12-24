@@ -22,7 +22,7 @@ struct ChoreHistoryView: View {
         }
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                ChoreSyncStatus()
+                if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
                 SectionCard {
                     VStack(alignment: .leading, spacing: 12) {
                         DatePicker("Through", selection: Binding(
@@ -76,6 +76,7 @@ struct ChoreHistoryView: View {
             .padding(16).frame(maxWidth: 700).frame(maxWidth: .infinity)
         }
         .background(AppTheme.canvas)
+        .choreSyncInset(in: store)
         .navigationTitle("Chore History")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await store.refresh() }

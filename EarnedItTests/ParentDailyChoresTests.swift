@@ -101,6 +101,31 @@ final class ParentDailyChoresTests: XCTestCase {
         XCTAssertEqual(store.snapshot.orderedFacts.count, count)
     }
 
+    func testRepeatedMissedAssignmentsKeepActivationOrderDuringCorrection() throws {
+        let family = try TestFamily()
+        let store = family.store
+        let id = try store.saveChore(weekday: .monday, title: "Bins", mode: .particular,
+            memberIDs: [family.hanna.id], schedulingMode: .asNeeded)
+        let monday = store.today
+        try store.activateAsNeededChore(choreID: id)
+        let first = try XCTUnwrap(store.outstandingPreview.first)
+        XCTAssertEqual(first.chore.displayTitle, "Bins")
+        try store.completeOutstanding(first)
+        try store.activateAsNeededChore(choreID: id)
+        let second = try XCTUnwrap(store.assignment(for: id)?.open)
+        family.move(to: "2026-09-08T16:00:00Z")
+        try store.setCompletion(choreID: id, occurrenceID: first.chore.occurrenceID,
+                                memberID: family.hanna.id, date: monday, state: .missed)
+        let missed = store.outstandingPreview
+        XCTAssertEqual(missed.map(\.chore.occurrenceID), [first.chore.occurrenceID, second.id])
+        XCTAssertEqual(missed.map(\.chore.displayTitle), ["Bins · Assignment 1", "Bins · Assignment 2"])
+        XCTAssertEqual(store.familyChores.first?.displayTitle, "Bins · Assignment 2")
+        try store.completeOutstanding(XCTUnwrap(missed.first))
+        XCTAssertEqual(store.assignment(for: id)?.open?.id, second.id)
+        XCTAssertEqual(store.outstandingPreview.map(\.chore.displayTitle), ["Bins · Assignment 2"])
+        XCTAssertEqual(store.dailyList(on: monday).map(\.displayTitle), missed.map(\.chore.displayTitle))
+    }
+
     func testOpenAssignmentKeepsItsRevisionUntilCompleted() throws {
         let family = try TestFamily()
         let store = family.store

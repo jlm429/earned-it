@@ -74,7 +74,8 @@ final class DailySyncTests: XCTestCase {
         XCTAssertNil(child.errorMessage)
         XCTAssertEqual(child.syncMessage, "Sync needs attention. Changes are kept.")
         XCTAssertEqual(child.syncFeedback.warning, CloudFailure.storageMessage)
-        XCTAssertTrue(ChoreSyncStatus.isVisible(in: child))
+        XCTAssertTrue(ChoreSyncStatus.isPinned(in: child))
+        XCTAssertFalse(ChoreSyncStatus.isInline(in: child))
         XCTAssertEqual(child.pendingCount, 1)
         XCTAssertFalse(child.cloudIsReadOnly)
         let warning = child.syncFeedback.warning
@@ -361,6 +362,8 @@ final class DailySyncTests: XCTestCase {
         let refresh = Task { await store.refresh() }
         try await eventually { first.isWaiting }
         try await eventually { store.syncFeedback.stage == .syncing }
+        XCTAssertTrue(ChoreSyncStatus.isInline(in: store))
+        XCTAssertFalse(ChoreSyncStatus.isPinned(in: store))
         XCTAssertTrue(ChoreSyncStatus.isVisible(in: store))
         try await eventually { store.syncFeedback.stage == .waiting }
         XCTAssertEqual(store.syncFeedback.message(hasChanges: true), "Changes saved locally. Waiting to sync.")
