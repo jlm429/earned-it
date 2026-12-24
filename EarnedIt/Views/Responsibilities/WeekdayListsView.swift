@@ -82,9 +82,7 @@ struct AsNeededConfigurationView: View {
                         if chore.effectiveDay > store.day {
                             Text("Starts tomorrow").font(.caption).foregroundStyle(.secondary)
                         }
-                        let completedCount = accepted.occurrences.filter {
-                            $0.day == store.day && $0.status == .completed
-                        }.count
+                        let completedCount = accepted.completedCount(on: store.day)
                         if completedCount > 0 {
                             Label("Completed \(completedCount) \(completedCount == 1 ? "time" : "times") today",
                                   systemImage: "checkmark.circle.fill")

@@ -269,6 +269,52 @@ final class ParentDailyChoresTests: XCTestCase {
         XCTAssertEqual(store.dailyList().first?.turnOwnerID, family.hanna.id)
     }
 
+    func testRestoringConsumedTurnPreservesConcurrentOpenOrSkip() throws {
+        for skip in [false, true] {
+            let family = try TestFamily()
+            let store = family.store
+            let id = try store.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+                memberIDs: [family.hanna.id, family.alek.id], schedulingMode: .asNeeded,
+                firstAlternatingMemberID: family.hanna.id)
+            let monday = store.today
+            try store.activateAsNeededChore(choreID: id)
+            let first = try XCTUnwrap(store.assignment(for: id)?.open)
+            try store.completeOutstanding(XCTUnwrap(store.outstandingPreview.first))
+            let closure = try XCTUnwrap(store.assignment(for: id)?.controlHead)
+            family.move(to: "2026-09-08T16:00:00Z")
+            try store.setCompletion(choreID: id, occurrenceID: first.id, memberID: family.hanna.id,
+                                    date: monday, state: .missed)
+            let shared = store.snapshot.orderedFacts
+            try store.completeOutstanding(XCTUnwrap(store.outstandingPreview.first))
+            let restored = try XCTUnwrap(store.snapshot.orderedFacts.last)
+            XCTAssertEqual(store.assignment(for: id)?.controlHead, closure)
+            if skip { try store.skipNextAlternatingChild(choreID: id) }
+            else { try store.activateAsNeededChore(choreID: id) }
+            let action = try XCTUnwrap(store.snapshot.orderedFacts.last)
+            for head in [closure, restored.id] {
+                let body: HouseholdFactBody
+                if skip {
+                    body = .asNeededTurnAdvance(AsNeededTurnAdvance(choreID: id, revisionID: first.revisionID,
+                        expectedMemberID: family.alek.id, day: store.day, expectedControlHeadID: head,
+                        recordedByMemberID: family.parent.id))
+                } else {
+                    body = .asNeededOccurrence(AsNeededOccurrence(id: UUID(), choreID: id,
+                        revisionID: first.revisionID, day: store.day, eligibleMemberIDs: first.eligibleMemberIDs,
+                        requiredMemberIDs: [family.alek.id], assignedMemberID: family.alek.id,
+                        expectedControlHeadID: head, recordedByMemberID: family.parent.id))
+                }
+                let peer = HouseholdFact(id: action.id, householdID: action.householdID, sequence: action.sequence,
+                    authorDeviceID: UUID(), authorMemberID: family.parent.id, body: body)
+                let merged = HouseholdSnapshot(facts: shared + [peer, restored])
+                let accepted = merged.asNeededProjection(choreID: id, through: store.day)
+                XCTAssertEqual(accepted.controlHeadID, peer.id)
+                XCTAssertEqual(accepted.completedCount(on: first.day), 1)
+                XCTAssertEqual(accepted.turnAdvances.count, skip ? 1 : 0)
+                XCTAssertEqual(accepted.openOccurrence?.assignedMemberID, skip ? nil : family.alek.id)
+            }
+        }
+    }
+
     func testAssignmentAndHistoricalCorrectionNeverConsumeTheNextTurnTwice() async throws {
         let family = try TestFamily()
         let store = family.store

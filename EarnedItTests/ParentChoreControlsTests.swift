@@ -111,6 +111,8 @@ final class ParentChoreControlsTests: XCTestCase {
             $0.occurrenceID == completedOccurrenceIDs[0]
         })
         XCTAssertEqual(corrected.state(for: order[0]), .missed)
+        let projection = family.store.snapshot.asNeededProjection(choreID: chore, through: family.store.day)
+        XCTAssertEqual(projection.completedCount(on: family.store.day), 1)
         XCTAssertEqual(family.store.nextAlternatingOwner(choreID: chore)?.id, order[2])
         XCTAssertFalse(family.store.allowanceWeek(for: order[0]).items.contains {
             $0.occurrenceID == completedOccurrenceIDs[0] && $0.state == .done

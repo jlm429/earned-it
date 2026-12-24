@@ -45,6 +45,10 @@ struct AsNeededControlProjection: Equatable {
     var turnAdvances: [AcceptedAsNeededTurnAdvance] = []
     var controlHeadID: UUID?
 
+    func completedCount(on day: CivilDay) -> Int {
+        occurrences.filter { $0.day == day && $0.status == .completed && $0.isFullyComplete }.count
+    }
+
     var openOccurrence: ProjectedAsNeededOccurrence? {
         occurrences.last { $0.status == .open }
     }
@@ -80,19 +84,33 @@ extension HouseholdSnapshot {
             (expected.flatMap { equivalentClosures[$0] } ?? expected) == result.controlHeadID
         }
 
-        func recordContribution(_ value: DatedCompletion, at index: Int, factID: UUID) -> Bool {
+        func recordContribution(_ value: DatedCompletion, at index: Int, factID: UUID, canReopen: Bool) {
             let occurrence = result.occurrences[index]
             let duplicate = value.state == .done && occurrence.contributions[value.memberID]?.state == .done
             if !duplicate {
                 result.occurrences[index].contributionFactIDs[value.memberID] = factID
                 result.occurrences[index].contributions[value.memberID] = value
             }
-            if occurrence.isFullyComplete, result.occurrences[index].isFullyComplete,
-               let closure = occurrence.closureFactID {
-                if closure == result.controlHeadID { equivalentClosures[factID] = closure }
-                return false
+            if occurrence.status == .completed, let closure = occurrence.closureFactID {
+                guard closure == result.controlHeadID else { return }
+                if result.occurrences[index].isFullyComplete {
+                    equivalentClosures[factID] = closure
+                } else if canReopen && value.state == .unmarked {
+                    result.occurrences[index].status = .open
+                    result.occurrences[index].consumedTurn = false
+                    result.occurrences[index].closureFactID = nil
+                    openIndex = index
+                    result.controlHeadID = factID
+                }
+            } else if result.occurrences[index].isFullyComplete {
+                result.occurrences[index].status = .completed
+                result.occurrences[index].closureFactID = factID
+                result.occurrences[index].consumedTurn = true
+                if openIndex == index { openIndex = nil }
+                result.controlHeadID = factID
+            } else if !duplicate && openIndex == index {
+                result.controlHeadID = factID
             }
-            return !duplicate
         }
 
         func winningRevisionMatches(_ revisionID: UUID, on occurrenceDay: CivilDay) -> Bool {
@@ -155,16 +173,7 @@ extension HouseholdSnapshot {
                       let occurrenceIndex = result.occurrences.lastIndex(where: {
                           $0.day == legacy.day && $0.revisionID == legacy.revisionID && $0.isLegacy
                       }) else { continue }
-                guard recordContribution(legacy, at: occurrenceIndex, factID: fact.id) else { continue }
-                if result.occurrences[occurrenceIndex].isFullyComplete {
-                    result.occurrences[occurrenceIndex].status = .completed
-                    result.occurrences[occurrenceIndex].closureFactID = fact.id
-                    result.occurrences[occurrenceIndex].consumedTurn = true
-                    if openIndex == occurrenceIndex { openIndex = nil }
-                    result.controlHeadID = fact.id
-                } else if openIndex == occurrenceIndex {
-                    result.controlHeadID = fact.id
-                }
+                recordContribution(legacy, at: occurrenceIndex, factID: fact.id, canReopen: false)
 
             case .alternatingTurnAdvance(let legacy):
                 guard index < capabilityIndex, legacy.choreID == choreID,
@@ -224,11 +233,9 @@ extension HouseholdSnapshot {
                 guard contributionEligible.contains(completion.memberID),
                       completion.eligibleMemberIDs == contributionEligible,
                       occurrence.status != .withdrawn else { continue }
-                let wasCompleted = result.occurrences[occurrenceIndex].status == .completed
-                let hadDependentControl = wasCompleted
-                    && result.controlHeadID != result.occurrences[occurrenceIndex].closureFactID
                 var projectedCompletion = completion.datedCompletion
-                if wasCompleted && hadDependentControl && completion.state == .unmarked {
+                if occurrence.status == .completed, result.controlHeadID != occurrence.closureFactID,
+                   completion.state == .unmarked {
                     projectedCompletion = DatedCompletion(
                         choreID: completion.choreID, revisionID: completion.revisionID,
                         memberID: completion.memberID, day: completion.day, state: .missed,
@@ -236,32 +243,7 @@ extension HouseholdSnapshot {
                         recordedByMemberID: completion.recordedByMemberID
                     )
                 }
-                guard recordContribution(projectedCompletion, at: occurrenceIndex, factID: fact.id) else {
-                    continue
-                }
-                if result.occurrences[occurrenceIndex].isFullyComplete {
-                    result.occurrences[occurrenceIndex].status = .completed
-                    if !result.occurrences[occurrenceIndex].consumedTurn {
-                        result.occurrences[occurrenceIndex].consumedTurn = true
-                    }
-                    if !hadDependentControl {
-                        result.occurrences[occurrenceIndex].closureFactID = fact.id
-                        if openIndex == occurrenceIndex { openIndex = nil }
-                        result.controlHeadID = fact.id
-                    }
-                } else if result.occurrences[occurrenceIndex].status == .completed {
-                    let canReopen = completion.state == .unmarked
-                        && result.controlHeadID == result.occurrences[occurrenceIndex].closureFactID
-                    if canReopen {
-                        result.occurrences[occurrenceIndex].status = .open
-                        result.occurrences[occurrenceIndex].consumedTurn = false
-                        result.occurrences[occurrenceIndex].closureFactID = nil
-                        openIndex = occurrenceIndex
-                        result.controlHeadID = fact.id
-                    }
-                } else if openIndex == occurrenceIndex {
-                    result.controlHeadID = fact.id
-                }
+                recordContribution(projectedCompletion, at: occurrenceIndex, factID: fact.id, canReopen: true)
 
             case .asNeededOccurrenceResolution(let resolution):
                 guard index > capabilityIndex,

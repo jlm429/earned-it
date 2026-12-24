@@ -78,7 +78,7 @@ struct FamilyManagementView: View {
                 Button("Add Parent Profile", systemImage: "person.badge.plus") { addingRole = .parent }
             }
             Section("Sharing") {
-                if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
+                if SyncStatusView.isVisible(in: store) { SyncStatusView() }
                 Button("Invite Family Member", systemImage: "person.badge.plus") { inviting = true }
                     .disabled(busy)
                     .accessibilityIdentifier("invite-profile")
@@ -170,7 +170,7 @@ struct FamilyManagementView: View {
             }
             Section { NavigationLink("Settings") { HouseholdSettingsView() }.accessibilityIdentifier("household-settings") }
         }
-        .refreshable { await store.refresh() }
+        .refreshable { await refreshFamily() }
         .themedListBackground()
         .frame(maxWidth: 920)
         .frame(maxWidth: .infinity)
@@ -273,5 +273,10 @@ struct FamilyManagementView: View {
             do { recoveredInvitation = try await store.recoverInvitation(invitation) }
             catch { store.errorMessage = error.localizedDescription }
         }
+    }
+
+    private func refreshFamily() async {
+        do { try await store.synchronize() }
+        catch { store.errorMessage = error.userFacingDescription }
     }
 }

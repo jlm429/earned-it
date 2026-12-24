@@ -4954,6 +4954,8 @@ final class HouseholdStore {
                 try repository.commit(facts: pending, uploaded: true)
             }
             if !routine, session.location == location, syncFeedback.location == location {
+                syncTask?.cancel()
+                syncTask = nil
                 syncFeedback.reset()
             }
             lastSyncedAt = clock()

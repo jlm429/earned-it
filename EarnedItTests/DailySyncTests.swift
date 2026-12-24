@@ -79,6 +79,29 @@ final class DailySyncTests: XCTestCase {
         XCTAssertFalse(ChoreSyncStatus.isVisible(in: store))
     }
 
+    func testNestedRevocationSyncReleasesLongRetryBeforeNextEdit() async throws {
+        let server = TestCloudServer()
+        let transport = TestTransport(server: server, account: "owner")
+        let family = try TestFamily(transport: transport)
+        let id = try family.chore()
+        let invitation = try await family.store.createChildInvitation(memberID: family.hanna.id)
+        let store = try HouseholdStore(repository: family.repository, transport: transport,
+            clock: { family.clock.now }, syncTiming: .init(initialRetry: 120))
+        try store.setCompletion(choreID: id, memberID: family.hanna.id, date: store.today, state: .done)
+        server.failUploadAfter = 0
+        server.uploadFailure = CKError(.quotaExceeded)
+        await store.refresh()
+        XCTAssertNotNil(store.syncFeedback.retryAt)
+        server.failUploadAfter = nil
+        try await store.revokeInvitation(invitation.invitation)
+        XCTAssertNil(store.syncFeedback.retryAt)
+        XCTAssertEqual(store.pendingCount, 0)
+        try store.setCompletion(choreID: id, memberID: family.alek.id, date: store.today, state: .done)
+        XCTAssertEqual(store.syncFeedback.location, store.session.location)
+        try await eventually { store.pendingCount == 0 && !store.isSyncing }
+        XCTAssertEqual(store.dailyList().first?.completedMembers.count, 2)
+    }
+
     func testStaleCompletionDoesNotFallThroughToReplacement() throws {
         let family = try TestFamily()
         let store = family.store
