@@ -60,6 +60,7 @@ final class HouseholdStore {
     var errorMessage: String?
     let syncFeedback: SyncFeedback
     var assignmentReview: AssignmentReview?
+    private var syncAccountGeneration: UInt64?
     private var syncTask: Task<Void, Never>?
     private var activeSync: Task<Void, Error>?
     private var syncWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
@@ -181,6 +182,17 @@ final class HouseholdStore {
         staleOwnerMembershipReleaseCandidate = nil
         recoveredOwnerDeletionCandidate = nil
         transport?.accountDidChange()
+        invalidateStaleSync()
+    }
+
+    private func invalidateStaleSync() {
+        let generation = transport?.accountGeneration
+        guard syncAccountGeneration != generation else { return }
+        syncAccountGeneration = generation
+        syncTask?.cancel()
+        syncTask = nil
+        deferredAutomaticSync = false
+        syncFeedback.reset()
     }
 
     func deleteAllEarnedItData() async throws {
@@ -308,8 +320,9 @@ final class HouseholdStore {
         }
         let token = UUID()
         activeCloudMutationToken = token
+        if cancelScheduledSync { invalidateStaleSync() }
         let interruptedLocation = cancelScheduledSync && syncTask?.isCancelled == false ? session.location : nil
-        let interruptedGeneration = interruptedLocation == nil ? nil : transport?.accountGeneration
+        let interruptedGeneration = syncAccountGeneration
         if cancelScheduledSync {
             syncTask?.cancel()
             syncTask = nil
@@ -4860,6 +4873,8 @@ final class HouseholdStore {
             try await synchronizeExclusively()
             return
         }
+        invalidateStaleSync()
+        let generation = syncAccountGeneration
         syncFeedback.begin(for: location)
         if let error = syncFeedback.deferredError { throw error }
         syncTask?.cancel()
@@ -4867,6 +4882,11 @@ final class HouseholdStore {
         do {
             try await synchronizeExclusively(routine: true)
         } catch {
+            invalidateStaleSync()
+            if generation != syncAccountGeneration {
+                if syncAgain { return }
+                throw error
+            }
             guard session.location == location, !hasUnavailableFamilyRecovery,
                   !familyAccessLost, !hasPendingAccountDataReset else {
                 syncFeedback.reset()
@@ -5018,6 +5038,7 @@ final class HouseholdStore {
     }
 
     func scheduleSync() {
+        invalidateStaleSync()
         guard automaticSync, let location = session.location,
               !isDeletingAllEarnedItData, !hasPendingAccountDataReset,
               session.pendingFamilyDeletion != true else { return }
@@ -5030,13 +5051,16 @@ final class HouseholdStore {
 
     private func enqueueSync(at deadline: ContinuousClock.Instant) {
         guard automaticSync, let location = session.location else { return }
+        let generation = syncAccountGeneration
         syncTask?.cancel()
         syncTask = Task { [weak self] in
             await Self.$cloudMutationToken.withValue(nil) {
                 do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
                 guard !Task.isCancelled, let self else { return }
                 self.syncTask = nil
-                guard self.session.location == location, !self.isDeletingAllEarnedItData,
+                self.invalidateStaleSync()
+                guard self.syncAccountGeneration == generation, self.session.location == location,
+                      !self.isDeletingAllEarnedItData,
                       !self.hasPendingAccountDataReset, self.session.pendingFamilyDeletion != true else { return }
                 if self.activeCloudMutationToken != nil, self.activeSync == nil {
                     self.deferredAutomaticSync = true

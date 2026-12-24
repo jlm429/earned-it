@@ -413,6 +413,68 @@ final class DailySyncTests: XCTestCase {
         XCTAssertNil(reopened.syncFeedback.retryAt)
     }
 
+    func testAccountChangeDropsPreviousQuotaDelayForAutomaticAndManualRefresh() async throws {
+        for automatic in [true, false] {
+            let server = TestCloudServer()
+            let transport = TestTransport(server: server, account: "owner")
+            let family = try TestFamily(transport: transport)
+            let id = try family.chore()
+            try await family.store.connect()
+            let store = try HouseholdStore(repository: family.repository, transport: transport,
+                clock: { family.clock.now }, automaticSync: automatic)
+            try store.setCompletion(choreID: id, memberID: family.hanna.id, date: store.today, state: .done)
+            server.failUploadAfter = 0
+            server.uploadFailure = CKError(.quotaExceeded, userInfo: [CKErrorRetryAfterKey: 600])
+            await store.refresh()
+            XCTAssertNotNil(store.syncFeedback.deferredError)
+            XCTAssertEqual(store.syncFeedback.warning, CloudFailure.storageMessage)
+            server.failUploadAfter = nil
+            transport.account = "different"
+            if automatic {
+                store.cloudAccountDidChange()
+                XCTAssertNil(store.syncFeedback.retryAt)
+                XCTAssertNil(store.syncFeedback.warning)
+                store.refreshDate()
+                try await eventually { store.cloudIsReadOnly && !store.isSyncing }
+            } else {
+                await store.refresh()
+            }
+            XCTAssertTrue(store.cloudIsReadOnly)
+            XCTAssertNil(store.syncFeedback.deferredError)
+            XCTAssertNotEqual(store.syncFeedback.warning, CloudFailure.storageMessage)
+            XCTAssertEqual(store.pendingCount, 1)
+            transport.account = "owner"
+            await store.refresh()
+            XCTAssertEqual(store.pendingCount, 0)
+            XCTAssertFalse(store.cloudIsReadOnly)
+            XCTAssertEqual(store.dailyList().first?.state(for: family.hanna.id), .done)
+        }
+    }
+
+    func testLateQuotaFailureCannotDelayQueuedAccountRevalidation() async throws {
+        let transport = TestTransport(server: TestCloudServer(), account: "owner")
+        let family = try TestFamily(transport: transport)
+        try await family.store.connect()
+        let store = try HouseholdStore(repository: family.repository, transport: transport, clock: { family.clock.now })
+        let gate = TestSuspensionGate()
+        transport.beforeFetch = {
+            transport.beforeFetch = { transport.fetchError = nil; transport.beforeFetch = nil }
+            await gate.wait()
+        }
+        transport.fetchError = CKError(.quotaExceeded, userInfo: [CKErrorRetryAfterKey: 600])
+        let calls = transport.fetchCalls
+        let first = Task { await store.refresh() }
+        try await eventually { gate.isWaiting }
+        store.cloudAccountDidChange()
+        store.refreshDate()
+        gate.resume()
+        await first.value
+        XCTAssertEqual(transport.fetchCalls, calls + 2)
+        XCTAssertNil(store.syncFeedback.deferredError)
+        XCTAssertNil(store.syncFeedback.retryAt)
+        XCTAssertFalse(ChoreSyncStatus.isVisible(in: store))
+    }
+
     func testChangedAccountDuringAcknowledgmentKeepsBatchAndBlocksNewWrites() async throws {
         let transport = TestTransport(server: TestCloudServer(), account: "owner")
         let family = try TestFamily(transport: transport)
