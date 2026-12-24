@@ -91,7 +91,7 @@ struct ChildHomeView: View {
                     BonusHistoryView(memberID: child.id, week: current)
                 }
             }
-            if SyncStatusView.isVisible(in: store) { SyncStatusView() }
+            if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
         }
     }
 

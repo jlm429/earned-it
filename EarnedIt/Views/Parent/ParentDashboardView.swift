@@ -55,7 +55,7 @@ struct ParentDashboardView: View {
                     familyDayPicker
                 }
             }
-            if SyncStatusView.isVisible(in: store) { SyncStatusView() }
+            if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
             if let selectedDate, !store.calendar.isDate(selectedDate, inSameDayAs: today) {
                 Button("Back to Today", systemImage: "arrow.uturn.backward") { self.selectedDate = nil }
                     .buttonStyle(.bordered).controlSize(.large)

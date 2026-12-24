@@ -50,6 +50,7 @@ final class HouseholdStore {
     private(set) var canReleaseStaleOwnerMembership = false
     private(set) var rejectedChanges: [UUID: String] = [:]
     var errorMessage: String?
+    let syncFeedback: SyncFeedback
     private var syncTask: Task<Void, Never>?
     private var activeSync: Task<Void, Error>?
     private var syncWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
@@ -66,11 +67,13 @@ final class HouseholdStore {
 
     init(repository: HouseholdRepository, transport: (any HouseholdTransport)? = nil,
          clock: @escaping () -> Date = { .now }, automaticSync: Bool = true,
+         syncTiming: SyncFeedback.Timing = .init(),
          performLocalMigrations: Bool = true,
          activityAlerts: (any ActivityAlerting)? = nil,
          localDataResetter: any AccountLocalDataResetting = NoOpAccountLocalDataResetter(),
          accountDataResetCloudBoundary: (any AccountDataResetCloudBoundary)? = nil,
          accountDataResetJournal: FileAccountDataResetJournal? = nil) throws {
+        syncFeedback = SyncFeedback(timing: syncTiming)
         self.repository = repository
         self.transport = transport
         self.localDataResetter = localDataResetter
@@ -1023,7 +1026,12 @@ final class HouseholdStore {
     }
 
     func makeAsNeededChoreAvailable(choreID: UUID) async throws {
-        try await refreshSharedHistoryBeforeAsNeededMutation()
+        try requireParent()
+        // A peer may already have closed an occurrence that still looks open here.
+        // Fresh opens carry their own expected head and assignment in the journal.
+        if snapshot.asNeededProjection(choreID: choreID, through: day).openOccurrence != nil {
+            try await refreshSharedHistoryBeforeAsNeededMutation()
+        }
         try activateAsNeededChore(choreID: choreID)
     }
 
@@ -1075,19 +1083,10 @@ final class HouseholdStore {
         guard session.location != nil else { return }
         do {
             try await synchronize()
-        } catch let error as CKError where Self.canContinueAsNeededMutationOffline(after: error) {
+        } catch where CloudFailure(error).isTemporary {
             // The fact journal remains the source of truth while temporarily offline.
         }
         try requireParent()
-    }
-
-    private static func canContinueAsNeededMutationOffline(after error: CKError) -> Bool {
-        switch error.code {
-        case .networkFailure, .networkUnavailable, .requestRateLimited, .serviceUnavailable, .zoneBusy:
-            return true
-        default:
-            return false
-        }
     }
 
     func markOccurrenceNotNeeded(choreID: UUID, date: Date,
@@ -1135,16 +1134,17 @@ final class HouseholdStore {
         guard let actor = selectedMember else { throw HouseholdError.permission }
         let matches = dailyList(on: date).filter { $0.choreID == choreID }
         let preferredOccurrenceID = occurrenceID ?? snapshot.asNeededProjection(
-            choreID: choreID, through: requestedDay
+            choreID: choreID, through: day
         ).occurrences.last(where: { $0.day == requestedDay && $0.status != .withdrawn })?.id
         let chore = preferredOccurrenceID.flatMap { id in matches.first { $0.occurrenceID == id } }
             ?? matches.first(where: { $0.isActionableOccurrence }) ?? matches.last
-        guard let chore,
+        guard let chore, occurrenceID == nil || chore.occurrenceID == occurrenceID,
               PermissionService.canSetState(actor: actor, target: memberID, chore: chore, state: state) else {
             throw HouseholdError.permission
         }
+        if state == .done && chore.state(for: memberID) == .done { return }
         if let occurrenceID = chore.occurrenceID {
-            let projected = snapshot.asNeededProjection(choreID: choreID, through: requestedDay)
+            let projected = snapshot.asNeededProjection(choreID: choreID, through: day)
             guard let occurrence = projected.occurrences.first(where: { $0.id == occurrenceID }),
                   occurrence.status != .withdrawn else { throw HouseholdError.permission }
             if occurrence.isLegacy,
@@ -4757,11 +4757,14 @@ final class HouseholdStore {
                                 while activeCloudMutationToken != nil {
                                     try await waitForActiveCloudMutation()
                                 }
-                                try await synchronizeExclusively()
+                                try await synchronizeRoutineChanges()
                             } catch {
                                 // An already queued request can recover an interrupted pass.
                                 // Otherwise return the real failure with the journal intact.
-                                if !syncAgain { throw error }
+                                if !syncAgain || syncFeedback.isRateLimited || syncFeedback.warning != nil {
+                                    syncAgain = false
+                                    throw error
+                                }
                             }
                         } while syncAgain
                         finishSynchronization(.success(()))
@@ -4796,14 +4799,19 @@ final class HouseholdStore {
 
     private func finishSynchronization(_ result: Result<Void, Error>) {
         activeSync = nil
+        if case .success = result { syncFeedback.reset() }
         let waiters = Array(syncWaiters.values)
         syncWaiters.removeAll()
         for waiter in waiters { waiter.resume(with: result) }
     }
 
     func refresh() async {
+        let isRecovery = familyAccessLost || requiresAppUpdate || hasUnavailableFamilyRecovery
         do { try await synchronize() }
-        catch { presentSynchronizationError(error) }
+        catch {
+            // Reconnect and update recovery retain their existing error presentation.
+            if isRecovery { presentSynchronizationError(error) }
+        }
     }
 
     private func presentSynchronizationError(_ error: Error) {
@@ -4815,16 +4823,38 @@ final class HouseholdStore {
         }
     }
 
-    private func synchronizeExclusively() async throws {
+    private func synchronizeRoutineChanges() async throws {
+        guard let location = session.location, !familyAccessLost, !hasUnavailableFamilyRecovery,
+              !requiresAppUpdate, session.pendingFamilyDeletion != true else {
+            try await synchronizeExclusively()
+            return
+        }
+        syncFeedback.begin(for: location)
+        guard !syncFeedback.isRateLimited else { throw CKError(.requestRateLimited) }
+        syncTask?.cancel()
+        syncTask = nil
+        do {
+            try await synchronizeExclusively(routine: true)
+        } catch {
+            guard session.location == location, !hasUnavailableFamilyRecovery,
+                  !familyAccessLost, !hasPendingAccountDataReset else { throw error }
+            syncFeedback.failed(error)
+            if let warning = syncFeedback.warning { syncMessage = warning }
+            if let retryAt = syncFeedback.retryAt { enqueueSync(at: retryAt) }
+            throw error
+        }
+    }
+
+    private func synchronizeExclusively(routine: Bool = false) async throws {
         try await withExclusiveCloudMutation {
             guard !isDeletingAllEarnedItData, !hasPendingAccountDataReset else {
                 throw HouseholdError.pendingChanges
             }
-            try await performSynchronization()
+            try await performSynchronization(routine: routine)
         }
     }
 
-    private func performSynchronization() async throws {
+    private func performSynchronization(routine: Bool) async throws {
         guard let location = session.location else { return }
         guard let transport else { throw HouseholdError.cloudUnavailable }
         let expectedSession = session
@@ -4848,7 +4878,11 @@ final class HouseholdStore {
                                                       participant: participant,
                                                       expectedAccountGeneration: expectedAccountGeneration)
             if hasUnavailableFamilyRecovery { return }
-            cloudIsReadOnly = try await !transport.canWrite(to: location)
+            let canWrite = try await transport.canWrite(to: location)
+            if routine && transport.accountGeneration != expectedAccountGeneration {
+                throw HouseholdError.wrongAccount
+            }
+            cloudIsReadOnly = !canWrite
             var updated = session
             updated.cloudCanWrite = !cloudIsReadOnly
             updated.familyAccessLost = false
@@ -4881,6 +4915,10 @@ final class HouseholdStore {
             if !pending.isEmpty {
                 guard !cloudIsReadOnly else { throw HouseholdError.readOnly }
                 try await transport.upload(pending, to: location)
+                if routine && transport.accountGeneration != expectedAccountGeneration {
+                    throw HouseholdError.wrongAccount
+                }
+                // Only acknowledge the immutable batch actually submitted.
                 try repository.commit(facts: pending, uploaded: true)
             }
             lastSyncedAt = clock()
@@ -4915,6 +4953,7 @@ final class HouseholdStore {
                 cloudAccessBlocked = householdError == .wrongAccount || householdError == .malformedData
                     || householdError == .updateRequired
             }
+            if routine && CloudFailure(error).blocksAccess { cloudAccessBlocked = true }
             if cloudAccessBlocked {
                 var updated = session
                 updated.cloudCanWrite = false
@@ -4930,22 +4969,31 @@ final class HouseholdStore {
     }
 
     func scheduleSync() {
-        guard automaticSync, session.location != nil,
+        guard automaticSync, let location = session.location,
               !isDeletingAllEarnedItData, !hasPendingAccountDataReset,
               session.pendingFamilyDeletion != true else { return }
         if isSyncing || activeSync != nil { syncAgain = true; return }
+        if let syncTask, !syncTask.isCancelled { return }
+        if pendingCount > 0 { syncFeedback.begin(for: location) }
+        let retry = syncFeedback.location == location ? syncFeedback.retryAt : nil
+        enqueueSync(at: max(.now + .milliseconds(350), retry ?? .now))
+    }
+
+    private func enqueueSync(at deadline: ContinuousClock.Instant) {
+        guard automaticSync, let location = session.location else { return }
         syncTask?.cancel()
         syncTask = Task { [weak self] in
             await Self.$cloudMutationToken.withValue(nil) {
-                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-                guard let self else { return }
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                self.syncTask = nil
+                guard self.session.location == location, !self.isDeletingAllEarnedItData,
+                      !self.hasPendingAccountDataReset, self.session.pendingFamilyDeletion != true else { return }
                 if self.activeCloudMutationToken != nil, self.activeSync == nil {
                     self.deferredAutomaticSync = true
                     return
                 }
-                do { try await self.synchronize() } catch {
-                    self.presentSynchronizationError(error)
-                }
+                await self.refresh()
             }
         }
     }

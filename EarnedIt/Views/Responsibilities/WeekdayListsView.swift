@@ -134,7 +134,7 @@ private struct AsNeededConfigurationView: View {
                                 Task {
                                     defer { updatingChoreID = nil }
                                     do { try await store.makeAsNeededChoreAvailable(choreID: chore.choreID) }
-                                    catch { store.errorMessage = error.localizedDescription }
+                                    catch { store.errorMessage = error.userFacingDescription }
                                 }
                             }
                             .buttonStyle(.borderedProminent)
@@ -154,7 +154,7 @@ private struct AsNeededConfigurationView: View {
                                             try await store.skipNextAlternatingChildAfterRefreshing(
                                                 choreID: chore.choreID
                                             )
-                                        } catch { store.errorMessage = error.localizedDescription }
+                                        } catch { store.errorMessage = error.userFacingDescription }
                                     }
                                 }
                                 .buttonStyle(.bordered)
@@ -208,7 +208,7 @@ private struct AsNeededConfigurationView: View {
                         try await store.withdrawAsNeededOccurrenceAfterRefreshing(
                             choreID: occurrence.choreID, occurrenceID: occurrenceID
                         )
-                    } catch { store.errorMessage = error.localizedDescription }
+                    } catch { store.errorMessage = error.userFacingDescription }
                 }
             }
             Button("Cancel", role: .cancel) {}

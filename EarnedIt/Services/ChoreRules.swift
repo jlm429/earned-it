@@ -188,7 +188,9 @@ enum ChoreRules {
             }
 
             if revision.schedulingMode == .asNeeded {
-                let projected = snapshot.asNeededProjection(choreID: choreID, through: day).occurrences.filter {
+                // Resolve competing opens before filtering to the requested civil day.
+                // Otherwise an older losing open can reappear in last week’s allowance.
+                let projected = snapshot.asNeededProjection(choreID: choreID, through: max(day, today)).occurrences.filter {
                     $0.day == day && $0.revisionID == revision.id && $0.status != .withdrawn
                 }
                 let membersByID = Dictionary(uniqueKeysWithValues: snapshot.members.map { ($0.id, $0) })

@@ -134,6 +134,7 @@ final class TestTransport: HouseholdTransport {
     private(set) var invitationLocationURLs: [URL] = []
     private(set) var acceptedURLs: [URL] = []
     var uploadedIDs: [UUID] = []
+    var beforeUploadReturn: (() async -> Void)?
     var leaveFailures = 0
     var deleteFamilyFailures = 0
     var accountLockReleasePostCommitFailures = 0
@@ -975,6 +976,7 @@ final class TestTransport: HouseholdTransport {
             server.zones[location.zoneName]?.facts[fact.id] = fact
             uploadedIDs.append(fact.id)
         }
+        await beforeUploadReturn?()
         familyTransitionDiagnostics.record(stage: stage, outcome: .succeeded,
                                             householdID: location.householdID, factCount: facts.count)
     }
