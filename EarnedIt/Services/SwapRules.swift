@@ -62,13 +62,16 @@ enum SwapRules {
     }
 
     private static func source(_ request: SwapRequest, snapshot: HouseholdSnapshot) -> DailyChore? {
-        guard ChoreRules.rotationOwner(choreID: request.scope.choreID, on: request.scope.day, snapshot: snapshot)?.id == request.requesterID,
+        let projection = ChoreProjection(snapshot: snapshot, rotationDay: request.scope.day,
+                                         choreID: request.scope.choreID)
+        guard ChoreRules.rotationOwner(choreID: request.scope.choreID, on: request.scope.day,
+                                       projection: projection)?.id == request.requesterID,
               request.participants.allSatisfy({ snapshot.member($0)?.isActive(on: request.scope.day) == true }) else { return nil }
         let legacy = PuntRules.project(scope: PuntScope(choreID: request.scope.choreID,
             revisionID: request.scope.revisionID, day: request.scope.day, occurrenceID: nil),
             originalOwnerID: request.requesterID, snapshot: snapshot)
         guard legacy.pending == nil, legacy.accepted == nil else { return nil }
-        return ChoreRules.dailyList(snapshot: snapshot, day: request.scope.day, today: request.scope.day).first {
+        return ChoreRules.dailyList(day: request.scope.day, projection: projection).first {
             ChoreScope($0) == request.scope && !$0.isDeleted && !$0.isNotNeeded
                 && $0.isScheduledOccurrence && $0.turnOwnerID == request.requesterID
                 && $0.contributions.allSatisfy { !$0.state.isAccountedFor }

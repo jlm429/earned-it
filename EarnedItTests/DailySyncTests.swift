@@ -165,6 +165,46 @@ final class DailySyncTests: XCTestCase {
         XCTAssertNil(store.errorMessage)
     }
 
+    func testServerDelayPreservesOfflineEligibilityForSkipAndWithdrawal() async throws {
+        for offline in [false, true] {
+            let transport = TestTransport(server: TestCloudServer(), account: "owner")
+            let family = try TestFamily(transport: transport)
+            let store = family.store
+            let children = [family.hanna.id, family.alek.id]
+            let first = try store.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+                memberIDs: children, schedulingMode: .asNeeded)
+            let second = try store.saveChore(weekday: .monday, title: "Plants", mode: .alternating,
+                memberIDs: children, schedulingMode: .asNeeded)
+            try store.activateAsNeededChore(choreID: second)
+            try await store.connect()
+            let expected = try XCTUnwrap(store.assignment(for: first))
+            let open = try XCTUnwrap(store.assignment(for: second)?.open)
+            let failure = CKError(offline ? .networkUnavailable : .quotaExceeded,
+                                  userInfo: [CKErrorRetryAfterKey: 60])
+            transport.fetchError = offline ? failure : CKError(.partialFailure,
+                userInfo: [CKPartialErrorsByItemIDKey: ["item": failure]])
+            await store.refresh()
+            let count = transport.fetchCalls
+            do {
+                try await store.skipNextAlternatingChildAfterRefreshing(expected: expected)
+                XCTAssertTrue(offline)
+            } catch {
+                XCTAssertFalse(offline)
+                XCTAssertEqual((error as? CKError)?.code, .partialFailure)
+            }
+            do {
+                try await store.withdrawAsNeededOccurrenceAfterRefreshing(choreID: second, occurrenceID: open.id)
+                XCTAssertTrue(offline)
+            } catch {
+                XCTAssertFalse(offline)
+                XCTAssertEqual((error as? CKError)?.code, .partialFailure)
+            }
+            XCTAssertEqual(transport.fetchCalls, count)
+            XCTAssertEqual(store.nextAlternatingOwner(choreID: first)?.id, offline ? family.alek.id : family.hanna.id)
+            XCTAssertEqual(store.assignment(for: second)?.open?.id, offline ? nil : open.id)
+        }
+    }
+
     func testDelayedFeedbackDoesNotCancelUploadOrAcknowledgeANewerEdit() async throws {
         let transport = TestTransport(server: TestCloudServer(), account: "owner")
         let family = try TestFamily(transport: transport)
@@ -320,7 +360,7 @@ final class DailySyncTests: XCTestCase {
         feedback.failed(CKError(.serviceUnavailable, userInfo: [CKErrorRetryAfterKey: 600]))
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(feedback.retryAt), before + .seconds(600))
         feedback.reset()
-        XCTAssertFalse(feedback.isRateLimited)
+        XCTAssertNil(feedback.deferredError)
         feedback.failed(CKError(.zoneBusy))
         XCTAssertLessThanOrEqual(try XCTUnwrap(feedback.retryAt), ContinuousClock.now + .seconds(3))
     }

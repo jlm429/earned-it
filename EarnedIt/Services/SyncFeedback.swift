@@ -70,7 +70,7 @@ final class SyncFeedback {
     private(set) var warning: String?
     private var storageFull = false
     private(set) var retryAt: ContinuousClock.Instant?
-    private var serverDeadline: ContinuousClock.Instant?
+    private var serverDelay: (deadline: ContinuousClock.Instant, error: Error)?
     private var attempts = 0
 
     init(timing: Timing) { self.timing = timing }
@@ -106,7 +106,10 @@ final class SyncFeedback {
         }
     }
 
-    var isRateLimited: Bool { serverDeadline.map { $0 > .now } ?? false }
+    var deferredError: Error? {
+        guard let serverDelay, serverDelay.deadline > .now else { return nil }
+        return serverDelay.error
+    }
 
     func failed(_ error: Error) {
         let cloud = CloudFailure(error)
@@ -117,11 +120,11 @@ final class SyncFeedback {
                 ?? "Unable to sync. Please try again later."
         }
         let now = ContinuousClock.now
-        if cloud.retryAfter > 0 { serverDeadline = now + .seconds(cloud.retryAfter) }
+        serverDelay = cloud.retryAfter > 0 ? (now + .seconds(cloud.retryAfter), error) : nil
         guard retryable else { retryAt = nil; return }
         let delay = min(300, timing.initialRetry * pow(2, Double(attempts)))
         attempts = min(attempts + 1, 12)
-        retryAt = max(now + .seconds(delay), serverDeadline ?? now)
+        retryAt = max(now + .seconds(delay), serverDelay?.deadline ?? now)
     }
 
     func reset() {
@@ -131,7 +134,7 @@ final class SyncFeedback {
         stage = .silent
         warning = nil
         storageFull = false
-        serverDeadline = nil
+        serverDelay = nil
         retryAt = nil
         attempts = 0
     }

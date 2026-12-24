@@ -4779,7 +4779,7 @@ final class HouseholdStore {
                             } catch {
                                 // An already queued request can recover an interrupted pass.
                                 // Otherwise return the real failure with the journal intact.
-                                if !syncAgain || !(error is CancellationError) || syncFeedback.isRateLimited {
+                                if !syncAgain || !(error is CancellationError) || syncFeedback.deferredError != nil {
                                     syncAgain = false
                                     throw error
                                 }
@@ -4848,7 +4848,7 @@ final class HouseholdStore {
             return
         }
         syncFeedback.begin(for: location)
-        guard !syncFeedback.isRateLimited else { throw CKError(.requestRateLimited) }
+        if let error = syncFeedback.deferredError { throw error }
         syncTask?.cancel()
         syncTask = nil
         do {

@@ -35,6 +35,44 @@ final class ParentDailyChoresTests: XCTestCase {
         XCTAssertTrue(reopened.allowanceWeek(for: family.hanna.id, containing: monday).items.isEmpty)
     }
 
+    func testLosingMondayOpenCannotMoveInterveningScheduledTuesday() throws {
+        let family = try TestFamily()
+        let store = family.store
+        let children = [family.hanna.id, family.alek.id]
+        let id = try store.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+            memberIDs: children, schedulingMode: .asNeeded)
+        let monday = store.today
+        try store.activateAsNeededChore(choreID: id)
+        let local = try XCTUnwrap(store.snapshot.orderedFacts.last)
+        guard case .asNeededOccurrence(let open) = local.body else { return XCTFail("Missing open") }
+        try store.completeOutstanding(XCTUnwrap(store.outstandingPreview.first))
+        _ = try store.saveChore(choreID: id, weekday: .tuesday, title: "Bins", mode: .alternating,
+                                memberIDs: children)
+        family.move(to: "2026-09-08T16:00:00Z")
+        let tuesday = store.today
+        _ = try store.saveChore(choreID: id, weekday: .wednesday, title: "Bins", mode: .alternating,
+                                memberIDs: children, schedulingMode: .asNeeded)
+        family.move(to: "2026-09-09T16:00:00Z")
+        let revision = try XCTUnwrap(store.snapshot.configuration(choreID: id, on: store.day))
+        let peer = HouseholdFact(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+            householdID: local.householdID, sequence: local.sequence, authorDeviceID: UUID(),
+            authorMemberID: family.parent.id, body: .asNeededOccurrence(AsNeededOccurrence(
+                id: UUID(), choreID: id, revisionID: revision.id, day: store.day,
+                eligibleMemberIDs: open.eligibleMemberIDs, requiredMemberIDs: [family.alek.id],
+                assignedMemberID: family.alek.id, expectedControlHeadID: nil,
+                recordedByMemberID: family.parent.id)))
+        try family.repository.commit(facts: [peer], uploaded: true)
+        let merged = try HouseholdStore(repository: family.repository, clock: { family.clock.now }, automaticSync: false)
+        XCTAssertTrue(merged.dailyList(on: monday).isEmpty)
+        XCTAssertEqual(merged.dailyList().first?.turnOwnerID, family.alek.id)
+        let row = try XCTUnwrap(merged.dailyList(on: tuesday).first)
+        XCTAssertEqual(row.turnOwnerID, family.hanna.id)
+        let projection = ChoreProjection(snapshot: merged.snapshot, today: merged.day)
+        XCTAssertEqual(PuntRules.originalOwner(scope: PuntRules.scope(for: row), projection: projection), family.hanna.id)
+        XCTAssertEqual(ChoreRules.rotationOwner(choreID: id, on: row.day, snapshot: merged.snapshot)?.id, family.hanna.id)
+        XCTAssertEqual(merged.allowanceWeek(for: family.hanna.id).items.count, 1)
+    }
+
     func testDeletionLocksEarlierScheduledAndAsNeededRowsWithoutErasingHistory() throws {
         let family = try TestFamily()
         let store = family.store
@@ -303,6 +341,32 @@ final class ParentDailyChoresTests: XCTestCase {
             let next = reopened.day.adding(days: 7, calendar: reopened.calendar).date(in: reopened.calendar)
             XCTAssertEqual(reopened.dailyList(on: next).first?.turnOwnerID,
                            scheduledFirst ? family.alek.id : family.hanna.id)
+        }
+    }
+
+    func testLateCreditRespectsScheduledSkipUntilRestoration() throws {
+        for behavior in AlternatingSkipBehavior.allCases {
+            for restored in [false, true] {
+                let family = try TestFamily()
+                let store = family.store
+                let children = [family.hanna.id, family.alek.id]
+                let id = try store.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+                    memberIDs: children, schedulingMode: .asNeeded)
+                try store.activateAsNeededChore(choreID: id)
+                let monday = try XCTUnwrap(store.outstandingPreview.first)
+                _ = try store.saveChore(choreID: id, weekday: .tuesday, title: "Bins", mode: .alternating,
+                                        memberIDs: children)
+                family.move(to: "2026-09-08T16:00:00Z")
+                try store.markOccurrenceNotNeeded(choreID: id, date: store.today, alternatingSkipBehavior: behavior)
+                if restored { try store.restoreScheduledRequirement(choreID: id, date: store.today) }
+                try store.completeOutstanding(monday)
+                let tuesday = try XCTUnwrap(store.dailyList().first)
+                XCTAssertEqual(tuesday.isNotNeeded, !restored)
+                XCTAssertEqual(tuesday.turnOwnerID, restored ? family.alek.id : family.hanna.id)
+                family.move(to: "2026-09-15T16:00:00Z")
+                let advances = !restored && behavior == .advanceRotation
+                XCTAssertEqual(store.dailyList().first?.turnOwnerID, advances ? family.alek.id : family.hanna.id)
+            }
         }
     }
 
