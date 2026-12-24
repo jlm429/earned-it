@@ -103,6 +103,78 @@ final class ParentDailyChoresTests: XCTestCase {
         }
     }
 
+    func testAnyOneContributionsPreserveEitherNextAssignmentAndHistoricalCorrection() throws {
+        for legacy in [false, true] {
+            let family = try TestFamily()
+            let id = try family.store.saveChore(weekday: .monday, title: "Bins", mode: .anyOne,
+                memberIDs: [family.hanna.id, family.alek.id], schedulingMode: .asNeeded)
+            let revision = try XCTUnwrap(family.store.assignment(for: id)?.revision)
+            if legacy {
+                let previous = try XCTUnwrap(family.store.snapshot.orderedFacts.last)
+                let fact = HouseholdFact(id: UUID(), householdID: previous.householdID,
+                    sequence: previous.sequence + 1, authorDeviceID: previous.authorDeviceID,
+                    authorMemberID: family.parent.id, body: .occurrence(ChoreOccurrenceDisposition(
+                        choreID: id, revisionID: revision.id, day: family.store.day, state: .available,
+                        alternatingSkipBehavior: nil, recordedByMemberID: family.parent.id)))
+                try family.repository.commit(facts: [fact], uploaded: true)
+            } else {
+                try family.store.activateAsNeededChore(choreID: id)
+            }
+            let store = try HouseholdStore(repository: family.repository, clock: { family.clock.now }, automaticSync: false)
+            let original = try XCTUnwrap(store.assignment(for: id)?.open)
+            try store.setCompletion(choreID: id, occurrenceID: original.id, memberID: family.hanna.id,
+                                    date: store.today, state: .done)
+            let done = try XCTUnwrap(store.snapshot.orderedFacts.last)
+            try store.activateAsNeededChore(choreID: id)
+            let next = try XCTUnwrap(store.assignment(for: id)?.open)
+            let beforeCorrection = store.snapshot.orderedFacts
+            try store.setCompletion(choreID: id, occurrenceID: original.id, memberID: family.hanna.id,
+                                    date: store.today, state: .missed)
+            let other = AsNeededOccurrenceCompletion(occurrenceID: original.id, choreID: id,
+                revisionID: revision.id, memberID: family.alek.id, day: store.day, state: .done,
+                eligibleMemberIDs: original.eligibleMemberIDs, mode: .anyOne, recordedByMemberID: family.parent.id)
+            for uuid in ["00000000-0000-0000-0000-000000000001", "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"] {
+                let peer = HouseholdFact(id: try XCTUnwrap(UUID(uuidString: uuid)), householdID: done.householdID,
+                    sequence: done.sequence, authorDeviceID: UUID(), authorMemberID: family.parent.id,
+                    body: legacy ? .completion(other.datedCompletion) : .asNeededOccurrenceCompletion(other))
+                for corrected in [false, true] {
+                    let facts = corrected ? store.snapshot.orderedFacts : beforeCorrection
+                    let merged = HouseholdSnapshot(facts: facts + [peer])
+                    let accepted = merged.asNeededProjection(choreID: id, through: store.day)
+                    XCTAssertEqual(accepted.openOccurrence?.id, next.id)
+                    let first = try XCTUnwrap(accepted.occurrences.first)
+                    XCTAssertEqual(first.status, .completed)
+                    XCTAssertEqual(first.contributions[family.hanna.id]?.state, corrected ? .missed : .done)
+                    XCTAssertEqual(first.contributions[family.alek.id]?.state, .done)
+                    XCTAssertTrue(merged.assignmentReviews(through: store.day).isEmpty)
+                }
+            }
+        }
+    }
+
+    func testAnyOneReopensOnlyAfterTheLastContributionIsUndone() throws {
+        let family = try TestFamily()
+        let store = family.store
+        let id = try store.saveChore(weekday: .monday, title: "Bins", mode: .anyOne,
+            memberIDs: [family.hanna.id, family.alek.id], schedulingMode: .asNeeded)
+        try store.activateAsNeededChore(choreID: id)
+        let original = try XCTUnwrap(store.assignment(for: id)?.open)
+        func mark(_ child: FamilyMember, _ state: DailyStateKind) throws {
+            try store.setCompletion(choreID: id, occurrenceID: original.id, memberID: child.id,
+                                    date: store.today, state: state)
+        }
+        try mark(family.hanna, .done)
+        try mark(family.alek, .done)
+        try mark(family.hanna, .unmarked)
+        XCTAssertNil(store.assignment(for: id)?.open)
+        XCTAssertEqual(store.dailyList().first?.completedMembers.map(\.id), [family.alek.id])
+        try mark(family.alek, .unmarked)
+        XCTAssertEqual(store.assignment(for: id)?.open?.id, original.id)
+        try mark(family.hanna, .done)
+        try store.activateAsNeededChore(choreID: id)
+        XCTAssertEqual(store.dailyList().count, 2)
+    }
+
     func testOppositeCompletionOrdersPreserveTheNextAllChildAssignment() throws {
         let family = try TestFamily()
         let store = family.store
@@ -149,10 +221,13 @@ final class ParentDailyChoresTests: XCTestCase {
                 .map(\.title)
         }
         XCTAssertEqual(titles(), ["Bins", "Plants"])
+        XCTAssertEqual(store.managementRevision(for: id)?.title, "Laundry")
+        XCTAssertEqual(store.managementRevision(for: scheduled)?.title, "Plants")
         XCTAssertNil(store.assignment(for: scheduled))
         family.move(to: "2026-09-08T16:00:00Z")
         XCTAssertEqual(titles(), ["Bins", "Plants"])
         XCTAssertEqual(store.assignment(for: id)?.open?.id, open.id)
+        XCTAssertEqual(store.managementRevision(for: id)?.title, "Laundry")
         let history = try XCTUnwrap(store.choreDays(ending: open.day).first)
         XCTAssertFalse(history.outstanding.contains { $0.chore.occurrenceID == open.id })
         XCTAssertTrue(history.chores.contains { $0.occurrenceID == open.id })

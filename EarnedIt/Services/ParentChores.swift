@@ -96,10 +96,14 @@ extension HouseholdStore {
         }
     }
 
+    func managementRevision(for choreID: UUID) -> ChoreRevision? {
+        snapshot.configuration(choreID: choreID, on: tomorrow)
+    }
+
     func managedAsNeededChores(projection: ChoreProjection) -> [ChoreRevision] {
         return asNeededChoreIDs.compactMap { id -> ChoreRevision? in
             if let current = assignmentRevision(for: id, open: projection.asNeeded(id).openOccurrence) { return current }
-            guard let upcoming = snapshot.configuration(choreID: id, on: tomorrow),
+            guard let upcoming = managementRevision(for: id),
                   upcoming.effectiveDay == tomorrow, upcoming.schedulingMode == .asNeeded,
                   !upcoming.isArchived else { return nil }
             return upcoming

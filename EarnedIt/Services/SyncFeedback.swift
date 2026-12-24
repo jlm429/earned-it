@@ -3,6 +3,7 @@ import Observation
 
 /// Only typed CloudKit information crosses the presentation boundary.
 struct CloudFailure {
+    @TaskLocal static var isRoutineSync = false
     static let storageMessage = "iCloud storage is full. Open Settings, tap your name, then iCloud to free up space. The family owner may also need to check their storage."
     private(set) var codes: Set<CKError.Code> = []
     private(set) var retryAfter: TimeInterval = 0

@@ -191,15 +191,46 @@ final class DailySyncTests: XCTestCase {
         XCTAssertEqual(store.pendingCount, 1)
         XCTAssertNotNil(store.syncFeedback.retryAt)
         XCTAssertNil(store.syncFeedback.warning)
-        XCTAssertThrowsError(try CloudKitHouseholdTransport.requireAvailableAccount(
-            .temporarilyUnavailable, forRoutineSync: false
-        )) { XCTAssertEqual($0 as? HouseholdError, .cloudUnavailable) }
-        XCTAssertThrowsError(try CloudKitHouseholdTransport.requireAvailableAccount(
-            .noAccount, forRoutineSync: true
-        )) { XCTAssertEqual($0 as? HouseholdError, .cloudUnavailable) }
+        XCTAssertThrowsError(try CloudKitHouseholdTransport.requireAvailableAccount(.temporarilyUnavailable)) {
+            XCTAssertEqual($0 as? HouseholdError, .cloudUnavailable)
+        }
+        try CloudFailure.$isRoutineSync.withValue(true) {
+            XCTAssertThrowsError(try CloudKitHouseholdTransport.requireAvailableAccount(.noAccount)) {
+                XCTAssertEqual($0 as? HouseholdError, .cloudUnavailable)
+            }
+        }
         transport.accountStatus = .available
         try await eventually { store.pendingCount == 0 && !store.isSyncing }
         XCTAssertNil(store.syncFeedback.retryAt)
+    }
+
+    func testRoutineRetrySurvivesTemporaryAccountLossDuringRevalidation() async throws {
+        for afterActivation in [false, true] {
+            let transport = TestTransport(server: TestCloudServer(), account: "owner")
+            let family = try TestFamily(transport: transport)
+            let id = try family.chore()
+            try await family.store.connect()
+            let store = try HouseholdStore(repository: family.repository, transport: transport,
+                clock: { family.clock.now }, syncTiming: .init(initialRetry: 0.05))
+            try store.setCompletion(choreID: id, memberID: family.hanna.id, date: store.today, state: .done)
+            let outage = {
+                transport.accountStatus = .temporarilyUnavailable
+                transport.afterFetch = nil
+                transport.afterAccountLockActivationSubmission = nil
+            }
+            if afterActivation { transport.afterAccountLockActivationSubmission = outage }
+            else { transport.afterFetch = outage }
+            await store.refresh()
+            XCTAssertEqual(transport.accountStatus, .temporarilyUnavailable)
+            XCTAssertEqual(store.pendingCount, 1)
+            XCTAssertNotNil(store.syncFeedback.retryAt)
+            XCTAssertNil(store.syncFeedback.warning)
+            XCTAssertFalse(store.cloudIsReadOnly)
+            transport.accountStatus = .available
+            try await eventually { store.pendingCount == 0 && !store.isSyncing }
+            XCTAssertNil(store.syncFeedback.retryAt)
+            XCTAssertEqual(store.dailyList().first?.state(for: family.hanna.id), .done)
+        }
     }
 
     func testOfflineRelaunchReloadsThePendingJournalAndRetriesWithoutAnotherEdit() async throws {

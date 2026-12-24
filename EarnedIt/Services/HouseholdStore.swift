@@ -4871,11 +4871,14 @@ final class HouseholdStore {
             guard !isDeletingAllEarnedItData, !hasPendingAccountDataReset else {
                 throw HouseholdError.pendingChanges
             }
-            try await performSynchronization(routine: routine)
+            try await CloudFailure.$isRoutineSync.withValue(routine) {
+                try await performSynchronization()
+            }
         }
     }
 
-    private func performSynchronization(routine: Bool) async throws {
+    private func performSynchronization() async throws {
+        let routine = CloudFailure.isRoutineSync
         guard let location = session.location else { return }
         guard let transport else { throw HouseholdError.cloudUnavailable }
         let expectedSession = session
@@ -4888,7 +4891,7 @@ final class HouseholdStore {
         }
         do {
             guard session.pendingFamilyDeletion != true else { throw HouseholdError.permission }
-            let participant = try await transport.participantID(forRoutineSync: routine)
+            let participant = try await transport.participantID()
             guard participant == session.cloudParticipantID,
                   transport.accountGeneration == expectedAccountGeneration else { throw HouseholdError.wrongAccount }
             let remote = try await transport.fetch(from: location)

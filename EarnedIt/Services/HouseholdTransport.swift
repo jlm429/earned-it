@@ -61,7 +61,6 @@ extension AccountDataResetCloudBoundary {
 /// Production uses the same boundary exercised by the in-memory server in tests.
 @MainActor
 protocol HouseholdTransport: AccountDataResetCloudBoundary {
-    func participantID(forRoutineSync: Bool) async throws -> String
     var familyTransitionDiagnostics: FamilyTransitionDiagnostics { get }
     var accountGeneration: UInt64 { get }
     func accountMembershipLock() async throws -> AccountMembershipLock?

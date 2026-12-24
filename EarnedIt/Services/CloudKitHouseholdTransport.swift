@@ -29,17 +29,15 @@ final class CloudKitHouseholdTransport: HouseholdTransport {
         accountGeneration &+= 1
     }
 
-    func participantID() async throws -> String {
-        try await participantID(forRoutineSync: false)
-    }
-
-    static func requireAvailableAccount(_ status: CKAccountStatus, forRoutineSync: Bool) throws {
-        if forRoutineSync && status == .temporarilyUnavailable { throw CKError(.accountTemporarilyUnavailable) }
+    static func requireAvailableAccount(_ status: CKAccountStatus) throws {
+        if CloudFailure.isRoutineSync && status == .temporarilyUnavailable {
+            throw CKError(.accountTemporarilyUnavailable)
+        }
         guard status == .available else { throw HouseholdError.cloudUnavailable }
     }
 
-    func participantID(forRoutineSync: Bool) async throws -> String {
-        try await Self.requireAvailableAccount(container.accountStatus(), forRoutineSync: forRoutineSync)
+    func participantID() async throws -> String {
+        try await Self.requireAvailableAccount(container.accountStatus())
         return try await container.userRecordID().recordName
     }
 

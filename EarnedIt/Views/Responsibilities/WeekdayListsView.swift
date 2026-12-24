@@ -146,9 +146,11 @@ struct AsNeededConfigurationView: View {
                         }
                         Menu {
                             Button("Edit") {
-                                editing = store.snapshot.configuration(choreID: chore.choreID, on: store.tomorrow)
+                                editing = store.managementRevision(for: chore.choreID)
                             }.buttonStyle(.bordered)
-                            Button("Delete Chore", role: .destructive) { deleting = chore }.buttonStyle(.bordered)
+                            Button("Delete Chore", role: .destructive) {
+                                deleting = store.managementRevision(for: chore.choreID)
+                            }.buttonStyle(.bordered)
                         } label: {
                             Label("Manage Chore", systemImage: "ellipsis.circle")
                         }
@@ -208,7 +210,7 @@ private struct WeekdayConfigurationView: View {
 
     private var chores: [ChoreRevision] {
         Set(store.snapshot.revisions.map(\.choreID)).compactMap {
-            store.snapshot.configuration(choreID: $0, on: store.tomorrow)
+            store.managementRevision(for: $0)
         }.filter { $0.schedulingMode == .scheduled && $0.weekday == weekday && !$0.isArchived
             && !store.snapshot.isChoreDeleted($0.choreID, on: store.day) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }

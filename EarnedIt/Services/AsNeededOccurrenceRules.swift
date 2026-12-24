@@ -74,19 +74,25 @@ extension HouseholdSnapshot {
 
         var result = AsNeededControlProjection()
         var openIndex: Int?
-        var duplicateClosures: [UUID: UUID] = [:]
+        var equivalentClosures: [UUID: UUID] = [:]
 
         func matchesHead(_ expected: UUID?) -> Bool {
-            (expected.flatMap { duplicateClosures[$0] } ?? expected) == result.controlHeadID
+            (expected.flatMap { equivalentClosures[$0] } ?? expected) == result.controlHeadID
         }
 
-        func isDuplicateDone(_ memberID: UUID, at index: Int, factID: UUID) -> Bool {
+        func recordContribution(_ value: DatedCompletion, at index: Int, factID: UUID) -> Bool {
             let occurrence = result.occurrences[index]
-            guard occurrence.contributions[memberID]?.state == .done else { return false }
-            if occurrence.isFullyComplete, let closure = occurrence.closureFactID, closure == result.controlHeadID {
-                duplicateClosures[factID] = closure
+            let duplicate = value.state == .done && occurrence.contributions[value.memberID]?.state == .done
+            if !duplicate {
+                result.occurrences[index].contributionFactIDs[value.memberID] = factID
+                result.occurrences[index].contributions[value.memberID] = value
             }
-            return true
+            if occurrence.isFullyComplete, result.occurrences[index].isFullyComplete,
+               let closure = occurrence.closureFactID {
+                if closure == result.controlHeadID { equivalentClosures[factID] = closure }
+                return false
+            }
+            return !duplicate
         }
 
         func winningRevisionMatches(_ revisionID: UUID, on occurrenceDay: CivilDay) -> Bool {
@@ -149,11 +155,7 @@ extension HouseholdSnapshot {
                       let occurrenceIndex = result.occurrences.lastIndex(where: {
                           $0.day == legacy.day && $0.revisionID == legacy.revisionID && $0.isLegacy
                       }) else { continue }
-                if legacy.state == .done, isDuplicateDone(legacy.memberID, at: occurrenceIndex, factID: fact.id) {
-                    continue
-                }
-                result.occurrences[occurrenceIndex].contributionFactIDs[legacy.memberID] = fact.id
-                result.occurrences[occurrenceIndex].contributions[legacy.memberID] = legacy
+                guard recordContribution(legacy, at: occurrenceIndex, factID: fact.id) else { continue }
                 if result.occurrences[occurrenceIndex].isFullyComplete {
                     result.occurrences[occurrenceIndex].status = .completed
                     result.occurrences[occurrenceIndex].closureFactID = fact.id
@@ -222,9 +224,6 @@ extension HouseholdSnapshot {
                 guard contributionEligible.contains(completion.memberID),
                       completion.eligibleMemberIDs == contributionEligible,
                       occurrence.status != .withdrawn else { continue }
-                if completion.state == .done, isDuplicateDone(completion.memberID, at: occurrenceIndex, factID: fact.id) {
-                    continue
-                }
                 let wasCompleted = result.occurrences[occurrenceIndex].status == .completed
                 let hadDependentControl = wasCompleted
                     && result.controlHeadID != result.occurrences[occurrenceIndex].closureFactID
@@ -237,8 +236,9 @@ extension HouseholdSnapshot {
                         recordedByMemberID: completion.recordedByMemberID
                     )
                 }
-                result.occurrences[occurrenceIndex].contributionFactIDs[completion.memberID] = fact.id
-                result.occurrences[occurrenceIndex].contributions[completion.memberID] = projectedCompletion
+                guard recordContribution(projectedCompletion, at: occurrenceIndex, factID: fact.id) else {
+                    continue
+                }
                 if result.occurrences[occurrenceIndex].isFullyComplete {
                     result.occurrences[occurrenceIndex].status = .completed
                     if !result.occurrences[occurrenceIndex].consumedTurn {
