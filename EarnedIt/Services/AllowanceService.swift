@@ -117,12 +117,15 @@ enum AllowanceService {
                 || snapshot.excuses.contains(where: {
                     $0.memberID == childID && $0.day == day && $0.isExcused
                 }) { return [] }
-            return chores
-                .filter { !$0.isNotNeeded && $0.requiredMemberIDs.contains(childID) }
-                .map {
-                    WeeklyItem(choreID: $0.choreID, occurrenceID: $0.occurrenceID, day: day,
-                               title: $0.configuration.title, state: $0.state(for: childID))
+            let required = chores.filter { !$0.isNotNeeded && $0.requiredMemberIDs.contains(childID) }
+            return required.map { chore in
+                let repeated = chore.assignmentNumber != nil && required.contains {
+                    $0.choreID == chore.choreID && $0.occurrenceID != chore.occurrenceID
                 }
+                return WeeklyItem(choreID: chore.choreID, occurrenceID: chore.occurrenceID, day: day,
+                                  title: repeated ? chore.displayTitle : chore.configuration.title,
+                                  state: chore.state(for: childID))
+            }
         }
         let revision = snapshot.allowances.filter { $0.memberID == childID && $0.effectiveWeek <= start }
             .enumerated().max {

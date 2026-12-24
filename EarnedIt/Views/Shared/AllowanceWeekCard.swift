@@ -216,12 +216,14 @@ struct DatedChoresView: View {
                     Text("Corrections update this child’s weekly result, including finished weeks.")
                         .font(.subheadline).foregroundStyle(AppTheme.secondaryText)
                 }
+                if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
                 SharedDailyList(actor: actor, date: day.date(in: store.calendar))
             }.padding()
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
         }
         .background(AppTheme.canvas)
+        .choreSyncInset(in: store)
         .navigationTitle("Day’s Items")
         .navigationBarTitleDisplayMode(.inline)
     }

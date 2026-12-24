@@ -42,9 +42,16 @@ final class ParentChoreControlsTests: XCTestCase {
         let reopened = try HouseholdStore(repository: family.repository,
                                            clock: { family.clock.now }, automaticSync: false)
         XCTAssertEqual(reopened.dailyList().filter { $0.choreID == chore }.count, 2)
+        let titles = ["Unload dishwasher · Assignment 1", "Unload dishwasher · Assignment 2"]
         XCTAssertEqual(reopened.allowanceWeek(for: family.hanna.id).items.filter {
             $0.choreID == chore
-        }.count, 2)
+        }.map(\.title), titles)
+        try reopened.selectProfile(family.hanna.id)
+        let activity = reopened.activity
+        for title in titles {
+            XCTAssertEqual(activity.filter { $0.detail.contains(title + " is available") }.count, 1)
+            XCTAssertEqual(activity.filter { $0.detail.contains("marked " + title + " done") }.count, 1)
+        }
     }
 
     func testThreeChildCompletionWithdrawalAndSkipAdvanceExactlyOnce() throws {
@@ -77,6 +84,11 @@ final class ParentChoreControlsTests: XCTestCase {
                                        memberID: order[1], date: family.clock.now, state: .done)
         XCTAssertEqual(family.store.nextAlternatingOwner(choreID: chore)?.id, order[2])
 
+        for memberID in order.prefix(2) {
+            XCTAssertEqual(family.store.allowanceWeek(for: memberID).items.filter {
+                $0.choreID == chore
+            }.map(\.title), ["Empty dishwasher"])
+        }
         try family.store.skipNextAlternatingChild(choreID: chore)
         XCTAssertEqual(family.store.nextAlternatingOwner(choreID: chore)?.id, order[0])
         XCTAssertEqual(family.store.allowanceWeek(for: order[2]).items.filter {

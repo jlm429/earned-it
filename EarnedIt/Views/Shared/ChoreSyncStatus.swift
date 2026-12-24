@@ -34,7 +34,7 @@ struct ChoreSyncStatus: View {
     private var statusMessage: String? {
         if store.cloudIsReadOnly && (store.syncFeedback.location != store.session.location
             || store.syncFeedback.warning == nil) { return HouseholdError.readOnly.errorDescription }
-        return store.syncFeedback.message(hasChanges: store.pendingCount > 0)
+        return store.syncFeedback.message(hasChanges: store.hasPendingChanges)
     }
 
     static func isInline(in store: HouseholdStore) -> Bool {

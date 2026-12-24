@@ -440,6 +440,25 @@ final class DailySyncTests: XCTestCase {
         }
     }
 
+    func testPendingFeedbackExcludesUploadedRejectedAndOtherHouseholdFacts() async throws {
+        let family = try TestFamily(transport: TestTransport(server: TestCloudServer(), account: "owner"))
+        let id = try family.chore()
+        let store = family.store
+        try await store.connect()
+        XCTAssertFalse(store.hasPendingChanges)
+        try store.setCompletion(choreID: id, memberID: family.hanna.id, date: store.today, state: .done)
+        XCTAssertTrue(store.hasPendingChanges)
+        XCTAssertFalse(try family.repository.hasPending(householdID: UUID()))
+        let householdID = try XCTUnwrap(store.household?.id)
+        let change = try XCTUnwrap(family.repository.pending(householdID: householdID).first)
+        try family.repository.setRejections([change.id: "Review required"], householdID: householdID)
+        XCTAssertFalse(store.hasPendingChanges)
+        try family.repository.setRejections([:], householdID: householdID)
+        XCTAssertTrue(store.hasPendingChanges)
+        try await store.synchronize()
+        XCTAssertFalse(store.hasPendingChanges)
+    }
+
     func testOfflineRelaunchReloadsThePendingJournalAndRetriesWithoutAnotherEdit() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

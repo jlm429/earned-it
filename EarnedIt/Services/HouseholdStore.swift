@@ -143,6 +143,10 @@ final class HouseholdStore {
     var selectedMember: FamilyMember? { profiles.first { $0.id == session.selectedMemberID } }
     var children: [FamilyMember] { snapshot.members.filter { $0.role == .child && snapshot.isActive($0, on: tomorrow) } }
     var pendingCount: Int { (try? session.householdID.map { try repository.pending(householdID: $0).count }) ?? 0 }
+    var hasPendingChanges: Bool {
+        guard let id = session.householdID else { return false }
+        return (try? repository.hasPending(householdID: id)) == true
+    }
     var pendingRequests: [ProfileRequest] {
         snapshot.requests.filter { request in !snapshot.grants.contains { $0.requestID == request.id } }
     }
@@ -347,7 +351,7 @@ final class HouseholdStore {
                 scheduleSync()
             } else if ownsMutation, let interruptedLocation, session.location == interruptedLocation,
                       transport?.accountGeneration == interruptedGeneration,
-                      pendingCount > 0 || (syncFeedback.location == interruptedLocation && syncFeedback.retryAt != nil) {
+                      hasPendingChanges || (syncFeedback.location == interruptedLocation && syncFeedback.retryAt != nil) {
                 scheduleSync()
             }
         }
@@ -5045,12 +5049,14 @@ final class HouseholdStore {
         }
     }
 
-    func scheduleSync() {
+    func scheduleSync(hasNewChanges: Bool = false) {
         invalidateStaleSync()
         guard automaticSync, let location = session.location,
               !isDeletingAllEarnedItData, !hasPendingAccountDataReset,
               session.pendingFamilyDeletion != true else { return }
-        if pendingCount > 0 { syncFeedback.begin(for: location) }
+        if syncFeedback.location != location && (hasNewChanges || hasPendingChanges) {
+            syncFeedback.begin(for: location)
+        }
         if isSyncing || activeSync != nil { syncAgain = true; return }
         if let syncTask, !syncTask.isCancelled { return }
         let retry = syncFeedback.location == location ? syncFeedback.retryAt : nil
@@ -5356,7 +5362,7 @@ final class HouseholdStore {
         }
         try repository.commit(facts: appended)
         try reload()
-        if scheduleSynchronization { scheduleSync() }
+        if scheduleSynchronization { scheduleSync(hasNewChanges: !appended.isEmpty) }
     }
 
     private func reconcileAssignmentReview() {
