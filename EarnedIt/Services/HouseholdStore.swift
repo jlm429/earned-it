@@ -33,10 +33,18 @@ final class HouseholdStore {
     private var requestingActivityAlertPermission = false
     private(set) var activityAlertPermission: ActivityAlertPermission = .notDetermined
     private(set) var activityBadgePermission: ActivityAlertPermission = .notDetermined
-    private(set) var snapshot = HouseholdSnapshot()
+    private(set) var snapshot = HouseholdSnapshot() {
+        didSet { reconcileAssignmentReview() }
+    }
     private(set) var session: DeviceSession
     private(set) var midnightTimerRevision = UUID()
-    private(set) var today: Date
+    private(set) var today: Date {
+        didSet {
+            if assignmentReview != nil, CivilDay(oldValue, calendar: calendar) != day {
+                reconcileAssignmentReview()
+            }
+        }
+    }
     private(set) var isSyncing = false
     private(set) var syncMessage = "On this device"
     private(set) var lastSyncedAt: Date?
@@ -5312,6 +5320,11 @@ final class HouseholdStore {
         try repository.commit(facts: appended)
         try reload()
         if scheduleSynchronization { scheduleSync() }
+    }
+
+    private func reconcileAssignmentReview() {
+        guard let id = assignmentReview?.id else { return }
+        assignmentReview = snapshot.assignmentReviews(through: day).first { $0.id == id }
     }
 
     private func reload() throws {

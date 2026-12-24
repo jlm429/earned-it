@@ -466,6 +466,14 @@ enum ChoreRules {
             }
             scheduledAssignments.append((decision.day, index, era))
         }
+        for swap in snapshot.swapPrefix ?? exchanges where swap.wasAccepted && swap.request.scope.choreID == choreID {
+            guard let decision = swap.decisionFactID, let index = factOrder[decision],
+                  let era = alternatingEraStarts[swap.request.scope.revisionID] else { continue }
+            scheduledAssignments.append((swap.request.scope.day, index, era))
+            if !swap.repaymentCancelled {
+                scheduledAssignments.append((swap.request.repaymentDay, index, era))
+            }
+        }
         eventDays.formUnion(asNeeded.occurrences.lazy.map(\.day).filter { $0 <= day })
         eventDays.formUnion(asNeeded.turnAdvances.lazy.map(\.day).filter { $0 <= day })
 

@@ -39,8 +39,7 @@ struct ParentDashboardView: View {
                     HStack(spacing: 12) { management; history }
                 }
                 ChoreSyncStatus()
-                if let review = store.assignmentReview,
-                   store.snapshot.orderedFacts.contains(where: { $0.id == review.id }) {
+                if let review = store.assignmentReview {
                     SectionCard(tint: AppTheme.warning) {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("\(review.title) · \(AppCalendar.displayDay(review.day, calendar: store.calendar))")

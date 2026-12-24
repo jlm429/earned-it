@@ -344,6 +344,45 @@ final class ParentDailyChoresTests: XCTestCase {
         }
     }
 
+    func testLateCreditPreservesAcceptedSwapWithoutRevivingReleasedRepayment() throws {
+        for released in [false, true] {
+            let family = try TestFamily()
+            let store = family.store
+            let children = [family.hanna.id, family.alek.id]
+            let id = try store.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+                memberIDs: children, schedulingMode: .asNeeded)
+            try store.activateAsNeededChore(choreID: id)
+            let monday = try XCTUnwrap(store.outstandingPreview.first)
+            _ = try store.saveChore(choreID: id, weekday: .tuesday, title: "Bins", mode: .alternating,
+                                    memberIDs: children)
+            family.move(to: "2026-09-08T16:00:00Z")
+            let source = store.day
+            try store.selectProfile(family.hanna.id)
+            try store.requestSwap(choreID: id, recipientID: family.alek.id)
+            let request = try XCTUnwrap(store.swaps.first)
+            try store.selectProfile(family.alek.id)
+            try store.decideSwap(requestFactID: request.id, kind: .accepted)
+            try store.selectProfile(family.parent.id)
+            XCTAssertEqual(store.swaps.first?.status, .accepted)
+            if released {
+                try store.markOccurrenceNotNeeded(choreID: id, date: store.today, alternatingSkipBehavior: .advanceRotation)
+                try store.restoreScheduledRequirement(choreID: id, date: store.today)
+                XCTAssertEqual(store.swaps.first?.status, .released)
+            }
+            try store.completeOutstanding(monday)
+            let repayment = request.request.repaymentDay
+            XCTAssertEqual(store.swaps.first?.status, released ? .released : .accepted)
+            XCTAssertEqual(ChoreRules.rotationOwner(choreID: id, on: source, snapshot: store.snapshot)?.id,
+                           family.hanna.id)
+            XCTAssertEqual(store.dailyList().first?.turnOwnerID, family.alek.id)
+            XCTAssertEqual(ChoreRules.rotationOwner(choreID: id, on: repayment, snapshot: store.snapshot)?.id,
+                           family.alek.id)
+            XCTAssertEqual(store.dailyList(on: repayment.date(in: store.calendar)).first?.turnOwnerID,
+                           released ? family.alek.id : family.hanna.id)
+            XCTAssertEqual(store.allowanceWeek(for: family.hanna.id).accountedCount, 1)
+        }
+    }
+
     func testLateCreditRespectsScheduledSkipUntilRestoration() throws {
         for behavior in AlternatingSkipBehavior.allCases {
             for restored in [false, true] {
@@ -549,5 +588,15 @@ final class ParentDailyChoresTests: XCTestCase {
         let reopened = try HouseholdStore(repository: repository, clock: { family.clock.now }, automaticSync: false)
         XCTAssertEqual(reopened.snapshot.assignmentReviews(through: reopened.day).count, 1)
         XCTAssertEqual(reopened.dailyList(), owner.dailyList())
+        let conflictID = try XCTUnwrap(owner.assignmentReview?.id)
+        try owner.deleteChore(id)
+        XCTAssertNil(owner.assignmentReview)
+        try await owner.synchronize()
+        try await other.synchronize()
+        for store in [owner, other] {
+            XCTAssertTrue(store.snapshot.orderedFacts.contains { $0.id == conflictID })
+            XCTAssertTrue(store.snapshot.assignmentReviews(through: store.day).isEmpty)
+            XCTAssertNil(store.assignmentReview)
+        }
     }
 }

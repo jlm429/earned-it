@@ -444,7 +444,7 @@ struct HouseholdFact: Codable, Equatable, Identifiable {
 }
 
 struct HouseholdSnapshot: Equatable {
-    let replaysSwaps: Bool
+    let swapPrefix: [ProjectedSwap]?
     private(set) var orderedFacts: [HouseholdFact] = []
     var household: Household?
     var members: [FamilyMember] = []
@@ -488,8 +488,8 @@ struct HouseholdSnapshot: Equatable {
         } ?? orderedFacts.endIndex
     }
 
-    init(facts: [HouseholdFact] = [], replaysSwaps: Bool = true) {
-        self.replaysSwaps = replaysSwaps
+    init(facts: [HouseholdFact] = [], swapPrefix: [ProjectedSwap]? = nil) {
+        self.swapPrefix = swapPrefix
         var membersByID: [UUID: FamilyMember] = [:]
         var creationSequence: [UUID: Int64] = [:]
         var completionsByKey: [String: DatedCompletion] = [:]
