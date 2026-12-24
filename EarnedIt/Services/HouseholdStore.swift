@@ -4860,7 +4860,6 @@ final class HouseholdStore {
                 throw error
             }
             syncFeedback.failed(error)
-            if let warning = syncFeedback.warning { syncMessage = warning }
             if let retryAt = syncFeedback.retryAt { enqueueSync(at: retryAt) }
             throw error
         }

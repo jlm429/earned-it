@@ -306,6 +306,52 @@ final class ParentDailyChoresTests: XCTestCase {
         }
     }
 
+    func testLateCreditPreservesActivationTurnsAndMissedWeeksBeforeSettlement() throws {
+        for consumedOnActivation in [true, false] {
+            let family = try TestFamily()
+            let children = [family.hanna.id, family.alek.id]
+            let monday = family.store.day
+            let id = try family.store.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+                memberIDs: children, schedulingMode: .asNeeded, firstAlternatingMemberID: family.hanna.id)
+            if consumedOnActivation {
+                let revision = try XCTUnwrap(family.store.assignment(for: id)?.revision)
+                let previous = try XCTUnwrap(family.store.snapshot.orderedFacts.last)
+                let activation = HouseholdFact(id: UUID(), householdID: previous.householdID,
+                    sequence: previous.sequence + 1, authorDeviceID: previous.authorDeviceID,
+                    authorMemberID: family.parent.id, body: .occurrence(ChoreOccurrenceDisposition(
+                        choreID: id, revisionID: revision.id, day: monday, state: .available,
+                        alternatingSkipBehavior: nil, recordedByMemberID: family.parent.id)))
+                try family.repository.commit(facts: [activation], uploaded: true)
+            } else {
+                try family.store.activateAsNeededChore(choreID: id)
+            }
+            let store = try HouseholdStore(repository: family.repository, clock: { family.clock.now },
+                                           automaticSync: false)
+            _ = try store.saveChore(choreID: id, weekday: .tuesday, title: "Bins", mode: .alternating,
+                                    memberIDs: children, schedulingMode: .scheduled)
+            family.clock.set("2026-09-08T16:00:00Z")
+            store.refreshDate()
+            let firstTuesday = store.today
+            if !consumedOnActivation {
+                family.clock.set("2026-09-15T16:00:00Z")
+                store.refreshDate()
+            }
+            let scheduled = try XCTUnwrap(store.outstandingPreview.first { $0.chore.day == store.day })
+            XCTAssertEqual(scheduled.member.id, family.alek.id)
+            try store.completeOutstanding(scheduled)
+            try store.completeOutstanding(XCTUnwrap(store.choreDays(ending: monday).first?.outstanding.first))
+            let first = try XCTUnwrap(store.dailyList(on: firstTuesday).first)
+            XCTAssertEqual(first.turnOwnerID, consumedOnActivation ? family.alek.id : family.hanna.id)
+            if !consumedOnActivation { XCTAssertEqual(first.state(for: family.hanna.id), .missed) }
+            let settled = try XCTUnwrap(store.dailyList().first)
+            XCTAssertEqual(settled.turnOwnerID, family.alek.id)
+            XCTAssertEqual(settled.state(for: family.alek.id), .done)
+            XCTAssertEqual(store.allowanceWeek(for: family.alek.id).accountedCount, 1)
+            let next = store.day.adding(days: 7, calendar: store.calendar).date(in: store.calendar)
+            XCTAssertEqual(store.dailyList(on: next).first?.turnOwnerID, family.hanna.id)
+        }
+    }
+
     func testRestoringConsumedTurnPreservesConcurrentOpenOrSkip() throws {
         for skip in [false, true] {
             let family = try TestFamily()

@@ -44,7 +44,9 @@ final class DailySyncTests: XCTestCase {
         server.uploadFailure = CKError(.quotaExceeded, userInfo: [NSLocalizedDescriptionKey: "Quota exceeded"])
         await child.refresh()
         XCTAssertNil(child.errorMessage)
-        XCTAssertTrue(child.syncMessage.contains("iCloud storage"))
+        XCTAssertEqual(child.syncMessage, "Sync needs attention. Changes are kept.")
+        XCTAssertEqual(child.syncFeedback.warning, CloudFailure.storageMessage)
+        XCTAssertTrue(ChoreSyncStatus.isVisible(in: child))
         XCTAssertEqual(child.pendingCount, 1)
         XCTAssertFalse(child.cloudIsReadOnly)
         let warning = child.syncFeedback.warning
@@ -57,6 +59,7 @@ final class DailySyncTests: XCTestCase {
         XCTAssertNil(child.errorMessage)
         XCTAssertEqual(child.pendingCount, 0)
         XCTAssertEqual(child.syncMessage, "Up to date")
+        XCTAssertFalse(ChoreSyncStatus.isVisible(in: child))
         try await family.store.synchronize()
         XCTAssertEqual(family.store.dailyList().first?.state(for: family.hanna.id), .done)
     }

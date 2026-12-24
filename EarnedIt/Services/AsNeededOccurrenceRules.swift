@@ -21,7 +21,7 @@ struct ProjectedAsNeededOccurrence: Equatable, Identifiable {
     var contributions: [UUID: DatedCompletion]
     var contributionFactIDs: [UUID: UUID] = [:]
     var closureFactID: UUID?
-    var consumedTurn: Bool
+    let consumesTurnOnActivation: Bool
 
     var isFullyComplete: Bool {
         if let owner = responsibilityOwnerID { return contributions[owner]?.state == .done }
@@ -97,7 +97,6 @@ extension HouseholdSnapshot {
                     equivalentClosures[factID] = closure
                 } else if canReopen && value.state == .unmarked {
                     result.occurrences[index].status = .open
-                    result.occurrences[index].consumedTurn = false
                     result.occurrences[index].closureFactID = nil
                     openIndex = index
                     result.controlHeadID = factID
@@ -105,7 +104,6 @@ extension HouseholdSnapshot {
             } else if result.occurrences[index].isFullyComplete {
                 result.occurrences[index].status = .completed
                 result.occurrences[index].closureFactID = factID
-                result.occurrences[index].consumedTurn = true
                 if openIndex == index { openIndex = nil }
                 result.controlHeadID = factID
             } else if !duplicate && openIndex == index {
@@ -161,7 +159,7 @@ extension HouseholdSnapshot {
                     eligibleMemberIDs: eligible, requiredMemberIDs: required,
                     assignedMemberID: assigned, isLegacy: true,
                     status: .open, contributions: [:], closureFactID: nil,
-                    consumedTurn: legacy.assignedMemberID == nil
+                    consumesTurnOnActivation: legacy.assignedMemberID == nil
                 ))
                 openIndex = result.occurrences.indices.last
                 applyPunt(to: &result.occurrences[result.occurrences.count - 1])
@@ -213,7 +211,7 @@ extension HouseholdSnapshot {
                     requiredMemberIDs: occurrence.requiredMemberIDs,
                     assignedMemberID: occurrence.assignedMemberID, isLegacy: false,
                     status: .open, contributions: [:], closureFactID: nil,
-                    consumedTurn: false
+                    consumesTurnOnActivation: false
                 ))
                 openIndex = result.occurrences.indices.last
                 applyPunt(to: &result.occurrences[result.occurrences.count - 1])
