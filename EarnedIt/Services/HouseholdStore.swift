@@ -5009,9 +5009,9 @@ final class HouseholdStore {
         guard automaticSync, let location = session.location,
               !isDeletingAllEarnedItData, !hasPendingAccountDataReset,
               session.pendingFamilyDeletion != true else { return }
+        if pendingCount > 0 { syncFeedback.begin(for: location) }
         if isSyncing || activeSync != nil { syncAgain = true; return }
         if let syncTask, !syncTask.isCancelled { return }
-        if pendingCount > 0 { syncFeedback.begin(for: location) }
         let retry = syncFeedback.location == location ? syncFeedback.retryAt : nil
         enqueueSync(at: max(.now + .milliseconds(350), retry ?? .now))
     }

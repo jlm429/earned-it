@@ -269,6 +269,43 @@ final class ParentDailyChoresTests: XCTestCase {
         XCTAssertEqual(store.dailyList().first?.turnOwnerID, family.hanna.id)
     }
 
+    func testLateAsNeededCompletionPreservesSettledScheduledOwnerAndCredit() throws {
+        for scheduledFirst in [true, false] {
+            let family = try TestFamily()
+            let store = family.store
+            let children = [family.hanna.id, family.alek.id]
+            let id = try store.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+                memberIDs: children, schedulingMode: .asNeeded, firstAlternatingMemberID: family.hanna.id)
+            try store.activateAsNeededChore(choreID: id)
+            let monday = store.day
+            _ = try store.saveChore(choreID: id, weekday: .tuesday, title: "Bins", mode: .alternating,
+                                    memberIDs: children, schedulingMode: .scheduled)
+            family.move(to: "2026-09-08T16:00:00Z")
+            let missed = try XCTUnwrap(store.outstandingPreview.first { $0.chore.day == monday })
+            let scheduled = try XCTUnwrap(store.outstandingPreview.first { $0.chore.day == store.day })
+            XCTAssertEqual(scheduled.member.id, family.hanna.id)
+            if scheduledFirst { try store.completeOutstanding(scheduled) }
+            try store.completeOutstanding(missed)
+            let owner = scheduledFirst ? family.hanna.id : family.alek.id
+            XCTAssertEqual(store.dailyList().first?.turnOwnerID, owner)
+            if !scheduledFirst {
+                try store.completeOutstanding(XCTUnwrap(store.outstandingPreview.first))
+            }
+            let reopened = try HouseholdStore(repository: family.repository, clock: { family.clock.now },
+                                               automaticSync: false)
+            let tuesday = try XCTUnwrap(reopened.dailyList().first)
+            XCTAssertEqual(tuesday.turnOwnerID, owner)
+            XCTAssertEqual(tuesday.state(for: owner), .done)
+            XCTAssertTrue(tuesday.historicalContributions.isEmpty)
+            XCTAssertTrue(reopened.outstandingPreview.isEmpty)
+            XCTAssertEqual(reopened.allowanceWeek(for: family.hanna.id).accountedCount, scheduledFirst ? 2 : 1)
+            XCTAssertEqual(reopened.allowanceWeek(for: family.alek.id).accountedCount, scheduledFirst ? 0 : 1)
+            let next = reopened.day.adding(days: 7, calendar: reopened.calendar).date(in: reopened.calendar)
+            XCTAssertEqual(reopened.dailyList(on: next).first?.turnOwnerID,
+                           scheduledFirst ? family.alek.id : family.hanna.id)
+        }
+    }
+
     func testRestoringConsumedTurnPreservesConcurrentOpenOrSkip() throws {
         for skip in [false, true] {
             let family = try TestFamily()

@@ -327,7 +327,8 @@ final class DailySyncTests: XCTestCase {
         let family = try TestFamily(transport: transport)
         let id = try family.chore()
         try await family.store.connect()
-        let store = try HouseholdStore(repository: family.repository, transport: transport, clock: { family.clock.now })
+        let store = try HouseholdStore(repository: family.repository, transport: transport, clock: { family.clock.now },
+            syncTiming: .init(indicator: .milliseconds(40), waiting: .milliseconds(100), delayed: .milliseconds(400)))
         let gate = TestSuspensionGate()
         transport.beforeFetch = { transport.beforeFetch = nil; await gate.wait() }
         let count = transport.uploadedIDs.count
@@ -335,13 +336,19 @@ final class DailySyncTests: XCTestCase {
         let startup = Task { try await store.reconcileAccountMembershipLockAutomatically() }
         try await eventually { gate.isWaiting }
         try store.setCompletion(choreID: id, memberID: family.hanna.id, date: store.today, state: .done)
-        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(store.syncFeedback.location, store.session.location)
+        try await eventually { store.syncFeedback.stage == .delayed }
+        XCTAssertTrue(gate.isWaiting)
+        XCTAssertTrue(ChoreSyncStatus.isVisible(in: store))
+        XCTAssertTrue(store.syncFeedback.canRetry)
+        XCTAssertEqual(store.syncFeedback.message(hasChanges: true), "Unable to sync. Changes saved on this device.")
         XCTAssertEqual(store.pendingCount, 1)
         XCTAssertEqual(transport.uploadedIDs.count, count)
         gate.resume()
         try await startup.value
         try await eventually { store.pendingCount == 0 && !store.isSyncing }
         XCTAssertEqual(transport.uploadedIDs.count, count + 1)
+        XCTAssertFalse(ChoreSyncStatus.isVisible(in: store))
         XCTAssertNil(store.errorMessage)
     }
 }

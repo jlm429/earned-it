@@ -403,7 +403,7 @@ enum ChoreRules {
             }
             wasAlternating = isAlternating
         }
-        var eventDays: Set<CivilDay> = []
+        var scheduledRevisions: [CivilDay: ChoreRevision] = [:]
         for entry in timeline.enumerated() {
             let (index, revision) = entry
             guard revision.mode == .alternating, !revision.isArchived,
@@ -416,14 +416,25 @@ enum ChoreRules {
             let offset = (revision.weekday.rawValue - weekday + 7) % 7
             var occurrence = revision.effectiveDay.adding(days: offset, calendar: calendar)
             while occurrence < end {
-                eventDays.insert(occurrence)
+                scheduledRevisions[occurrence] = revision
                 occurrence = occurrence.adding(days: 7, calendar: calendar)
             }
         }
         let asNeeded = asNeededProjection ?? snapshot.asNeededProjection(choreID: choreID, through: day)
+        var factOrder: [UUID: Int] = [:]
+        var scheduledAssignments: [(day: CivilDay, index: Int)] = []
+        for (index, fact) in snapshot.orderedFacts.enumerated() {
+            factOrder[fact.id] = index
+            guard !asNeeded.occurrences.isEmpty, case .completion(let value) = fact.body,
+                  value.choreID == choreID, value.mode == .alternating,
+                  let revision = scheduledRevisions[value.day], revision.id == value.revisionID,
+                  revision.memberIDs.contains(value.memberID),
+                  snapshot.member(value.memberID)?.isActive(on: value.day) == true else { continue }
+            scheduledAssignments.append((value.day, index))
+        }
+        var eventDays = Set(scheduledRevisions.keys)
         eventDays.formUnion(asNeeded.occurrences.map(\.day))
         eventDays.formUnion(asNeeded.turnAdvances.map(\.day))
-        let factOrder = Dictionary(uniqueKeysWithValues: snapshot.orderedFacts.enumerated().map { ($0.element.id, $0.offset) })
 
         var priorOwnerID: UUID?
         var activeEraStart: CivilDay?
@@ -486,6 +497,10 @@ enum ChoreRules {
                               eligibleIDs.contains(ownerID) else { continue }
                         if eventDay == day && occurrence.status == .open { activeOwnerID = ownerID }
                         if occurrence.consumedTurn || occurrence.isLegacy && occurrence.assignedMemberID == nil {
+                            if let closure = occurrence.closureFactID.flatMap({ factOrder[$0] }),
+                               scheduledAssignments.contains(where: { $0.day > eventDay && $0.index < closure }) {
+                                continue
+                            }
                             priorOwnerID = ownerID
                         }
                     }

@@ -84,7 +84,7 @@ struct HouseholdSettingsView: View {
 
     private func refreshFamily() async {
         do { try await store.synchronize() }
-        catch { store.errorMessage = error.userFacingDescription }
+        catch { store.errorMessage = error.localizedDescription }
     }
 
     private func renameFamily() {
