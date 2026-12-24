@@ -248,6 +248,33 @@ final class DailySyncTests: XCTestCase {
         }
     }
 
+    func testLocalResetAndRejoinClearsFetchOnlyQuotaDelay() async throws {
+        let transport = TestTransport(server: TestCloudServer(), account: "owner")
+        let family = try TestFamily(transport: transport)
+        try await family.store.connect()
+        let store = try HouseholdStore(repository: family.repository, transport: transport,
+            clock: { family.clock.now })
+        let location = try XCTUnwrap(store.session.location)
+        transport.fetchError = CKError(.quotaExceeded, userInfo: [CKErrorRetryAfterKey: 600])
+        await store.refresh()
+        XCTAssertEqual(store.pendingCount, 0)
+        XCTAssertNotNil(store.syncFeedback.warning)
+        XCTAssertNotNil(store.syncFeedback.deferredError)
+        XCTAssertNotNil(store.syncFeedback.retryAt)
+
+        try store.resetLocalData()
+        XCTAssertNil(store.syncFeedback.warning)
+        XCTAssertNil(store.syncFeedback.deferredError)
+        XCTAssertNil(store.syncFeedback.retryAt)
+        XCTAssertNil(store.syncFeedback.location)
+        transport.fetchError = nil
+        try await store.joinExisting(location)
+        let calls = transport.fetchCalls
+        try await store.synchronize()
+        XCTAssertGreaterThan(transport.fetchCalls, calls)
+        XCTAssertFalse(ChoreSyncStatus.isVisible(in: store))
+    }
+
     func testFetchOnlyRetrySurvivesRecoveryAndFailedPreflightButNotSuccessfulSync() async throws {
         let transport = TestTransport(server: TestCloudServer(), account: "owner")
         let family = try TestFamily(transport: transport)

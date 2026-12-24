@@ -36,7 +36,16 @@ final class HouseholdStore {
     private(set) var snapshot = HouseholdSnapshot() {
         didSet { reconcileAssignmentReview() }
     }
-    private(set) var session: DeviceSession
+    private(set) var session: DeviceSession {
+        didSet {
+            if (oldValue.location != nil && session.location != oldValue.location)
+                || (oldValue.pendingFamilyDeletion != true && session.pendingFamilyDeletion == true)
+                || (oldValue.accountDataResetProgress == nil && session.accountDataResetProgress != nil) {
+                cancelRoutineSync()
+                syncAgain = false
+            }
+        }
+    }
     private(set) var midnightTimerRevision = UUID()
     private(set) var today: Date {
         didSet {
@@ -189,6 +198,10 @@ final class HouseholdStore {
         let generation = transport?.accountGeneration
         guard syncAccountGeneration != generation else { return }
         syncAccountGeneration = generation
+        cancelRoutineSync()
+    }
+
+    private func cancelRoutineSync() {
         syncTask?.cancel()
         syncTask = nil
         deferredAutomaticSync = false
@@ -415,10 +428,6 @@ final class HouseholdStore {
         updated.pendingFamilyDeletion = true
         try repository.commit(facts: [], session: updated)
         session = updated
-        syncTask?.cancel()
-        syncTask = nil
-        syncAgain = false
-        deferredAutomaticSync = false
         isCheckingAccountMembership = false
     }
 
@@ -5081,7 +5090,6 @@ final class HouseholdStore {
         guard session.pendingFamilyDeletion != true else { throw HouseholdError.pendingChanges }
         if !profiles.isEmpty { try PermissionService.requireParent(selectedMember) }
         if session.location != nil && pendingCount > 0 { throw HouseholdError.pendingChanges }
-        syncTask?.cancel()
         try repository.clearLocalData(retainingRejected: session.location != nil)
         session = try repository.session()
         facts = []
@@ -5179,10 +5187,6 @@ final class HouseholdStore {
             updated.pendingFamilyDeletion = true
             try repository.commit(facts: [], session: updated)
             session = updated
-            syncTask?.cancel()
-            syncTask = nil
-            syncAgain = false
-            deferredAutomaticSync = false
         }
 
         _ = try await transport.ensureFamilyLifecycleAuthority(
@@ -5225,8 +5229,6 @@ final class HouseholdStore {
             throw HouseholdError.wrongAccount
         }
         try requireDeletionSession(pending: true)
-        syncTask?.cancel()
-        try requireDeletionSession(pending: true)
         try purgeAllLocalFamilyData(
             expectedHouseholdID: householdID,
             retainingUnavailableFamilyReset: UnavailableFamilyRecovery(
@@ -5246,7 +5248,6 @@ final class HouseholdStore {
             throw HouseholdError.pendingChanges
         }
         guard canRemoveUnavailableFamilyFromDevice else { throw HouseholdError.cloudUnavailable }
-        syncTask?.cancel()
         try repository.clearLocalData()
         try resetAfterLocalRemoval()
     }
@@ -5274,7 +5275,6 @@ final class HouseholdStore {
         var replacement = DeviceSession()
         replacement.deviceID = session.deviceID
         replacement.completedUnavailableFamilyRecovery = completedRecovery
-        syncTask?.cancel()
         invitationCleanupTail?.cancel()
         ShareAcceptance.shared.pending = nil
         try localDataResetter.clearNonJournalData()
