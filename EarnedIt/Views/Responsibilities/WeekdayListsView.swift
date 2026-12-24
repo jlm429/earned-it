@@ -74,6 +74,11 @@ struct AsNeededConfigurationView: View {
         }
     }
 
+    private func presentActionError(_ error: Error) {
+        if !CloudFailure(error).codes.isEmpty, ChoreSyncStatus.isVisible(in: store) { return }
+        store.errorMessage = error.userFacingDescription
+    }
+
     private func hasEligibleChildrenToday(_ chore: ChoreRevision) -> Bool {
         !ChoreRules.eligibleMembers(for: chore, on: store.day, snapshot: store.snapshot).isEmpty
     }
@@ -145,7 +150,7 @@ struct AsNeededConfigurationView: View {
                                             try await store.skipNextAlternatingChildAfterRefreshing(
                                                 choreID: chore.choreID
                                             )
-                                        } catch { store.errorMessage = error.userFacingDescription }
+                                        } catch { presentActionError(error) }
                                     }
                                 }
                                 .buttonStyle(.bordered)
@@ -199,7 +204,7 @@ struct AsNeededConfigurationView: View {
                         try await store.withdrawAsNeededOccurrenceAfterRefreshing(
                             choreID: occurrence.choreID, occurrenceID: occurrenceID
                         )
-                    } catch { store.errorMessage = error.userFacingDescription }
+                    } catch { presentActionError(error) }
                 }
             }
             Button("Cancel", role: .cancel) {}

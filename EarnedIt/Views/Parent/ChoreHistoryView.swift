@@ -15,8 +15,10 @@ struct ChoreHistoryView: View {
     private var start: CivilDay { max(first, end.adding(days: -6, calendar: store.calendar)) }
 
     var body: some View {
-        let days = store.choreDays(ending: end).filter {
-            outstandingOnly ? !$0.outstanding.isEmpty : !$0.chores.isEmpty
+        let reviews = outstandingOnly ? [] : store.snapshot.assignmentReviews(through: store.day)
+        let days = store.choreDays(ending: end).filter { day in
+            outstandingOnly ? !day.outstanding.isEmpty
+                : !day.chores.isEmpty || reviews.contains { $0.day == day.id }
         }
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -57,6 +59,14 @@ struct ChoreHistoryView: View {
                             SectionCard { OutstandingChoreRow(item: item) }
                         }
                     } else if let parent = store.selectedMember {
+                        ForEach(reviews.filter { $0.day == day.id }) { review in
+                            SectionCard(tint: AppTheme.warning) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Label(review.title, systemImage: "arrow.triangle.branch").font(.headline)
+                                    Text(review.explanation).font(.subheadline)
+                                }
+                            }
+                        }
                         ForEach(day.chores) { chore in
                             ResponsibilityRow(chore: chore, actor: parent)
                         }

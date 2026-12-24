@@ -51,6 +51,7 @@ final class HouseholdStore {
     private(set) var rejectedChanges: [UUID: String] = [:]
     var errorMessage: String?
     let syncFeedback: SyncFeedback
+    var assignmentReview: AssignmentReview?
     private var syncTask: Task<Void, Never>?
     private var activeSync: Task<Void, Error>?
     private var syncWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
@@ -1091,10 +1092,19 @@ final class HouseholdStore {
         guard session.location != nil else { return }
         do {
             try await synchronize()
-        } catch where CloudFailure(error).isTemporary {
+        } catch let error as CKError where Self.canContinueAsNeededMutationOffline(after: error) {
             // The fact journal remains the source of truth while temporarily offline.
         }
         try requireParent()
+    }
+
+    private static func canContinueAsNeededMutationOffline(after error: CKError) -> Bool {
+        switch error.code {
+        case .networkFailure, .networkUnavailable, .requestRateLimited, .serviceUnavailable, .zoneBusy:
+            return true
+        default:
+            return false
+        }
     }
 
     func markOccurrenceNotNeeded(choreID: UUID, date: Date,
@@ -4769,7 +4779,7 @@ final class HouseholdStore {
                             } catch {
                                 // An already queued request can recover an interrupted pass.
                                 // Otherwise return the real failure with the journal intact.
-                                if !syncAgain || syncFeedback.isRateLimited || syncFeedback.warning != nil {
+                                if !syncAgain || !(error is CancellationError) || syncFeedback.isRateLimited {
                                     syncAgain = false
                                     throw error
                                 }
@@ -4845,7 +4855,10 @@ final class HouseholdStore {
             try await synchronizeExclusively(routine: true)
         } catch {
             guard session.location == location, !hasUnavailableFamilyRecovery,
-                  !familyAccessLost, !hasPendingAccountDataReset else { throw error }
+                  !familyAccessLost, !hasPendingAccountDataReset else {
+                syncFeedback.reset()
+                throw error
+            }
             syncFeedback.failed(error)
             if let warning = syncFeedback.warning { syncMessage = warning }
             if let retryAt = syncFeedback.retryAt { enqueueSync(at: retryAt) }
@@ -4894,12 +4907,20 @@ final class HouseholdStore {
             var updated = session
             updated.cloudCanWrite = !cloudIsReadOnly
             updated.familyAccessLost = false
+            let before = snapshot
             try repository.commit(facts: remote, session: updated, uploaded: true)
             session = updated
             try reload()
             guard !requiresAppUpdate else { throw HouseholdError.updateRequired }
             cloudAccessBlocked = false
             today = clock()
+            if routine, selectedMember?.role == .parent, before.orderedFacts.count != snapshot.orderedFacts.count {
+                let reviews = snapshot.assignmentReviews(through: day)
+                if !reviews.isEmpty {
+                    let previous = before.assignmentReviews(through: day)
+                    if let new = reviews.last(where: { !previous.contains($0) }) { assignmentReview = new }
+                }
+            }
             let candidates = try repository.pending(householdID: location.householdID, includingRejected: true)
             var reasons: [UUID: String] = [:]
             var pending = candidates.filter { fact in
@@ -4961,7 +4982,7 @@ final class HouseholdStore {
                 cloudAccessBlocked = householdError == .wrongAccount || householdError == .malformedData
                     || householdError == .updateRequired
             }
-            if routine && CloudFailure(error).blocksAccess { cloudAccessBlocked = true }
+            if routine, CloudFailure(error).blocksAccess { cloudAccessBlocked = true }
             if cloudAccessBlocked {
                 var updated = session
                 updated.cloudCanWrite = false

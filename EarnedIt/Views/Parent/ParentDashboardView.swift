@@ -39,6 +39,20 @@ struct ParentDashboardView: View {
                     HStack(spacing: 12) { management; history }
                 }
                 ChoreSyncStatus()
+                if let review = store.assignmentReview,
+                   store.snapshot.orderedFacts.contains(where: { $0.id == review.id }) {
+                    SectionCard(tint: AppTheme.warning) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("\(review.title) · \(AppCalendar.displayDay(review.day, calendar: store.calendar))")
+                                .font(.headline)
+                            Text(review.explanation).font(.subheadline)
+                            NavigationLink("Review History") { ChoreHistoryView(ending: review.day) }
+                                .frame(minHeight: 44)
+                            Button("Dismiss") { store.assignmentReview = nil }
+                                .frame(minHeight: 44)
+                        }
+                    }
+                }
                 HomeColumns {
                     VStack(alignment: .leading, spacing: 20) {
                         FamilyChoresView()

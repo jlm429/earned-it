@@ -32,14 +32,15 @@ struct ChoreSyncStatus: View {
     }
 
     private var statusMessage: String? {
-        if let warning = store.syncFeedback.warning { return warning }
-        if store.cloudIsReadOnly { return HouseholdError.readOnly.errorDescription }
+        if store.cloudIsReadOnly && (store.syncFeedback.location != store.session.location
+            || store.syncFeedback.warning == nil) { return HouseholdError.readOnly.errorDescription }
         return store.syncFeedback.message(hasChanges: store.pendingCount > 0)
     }
 
     static func isVisible(in store: HouseholdStore) -> Bool {
-        store.session.location != nil && (store.syncFeedback.stage != .silent
-            || store.syncFeedback.warning != nil || store.cloudAccessBlocked
-            || store.cloudIsReadOnly || !store.rejectedChanges.isEmpty)
+        guard let location = store.session.location else { return false }
+        if store.cloudAccessBlocked || store.cloudIsReadOnly || !store.rejectedChanges.isEmpty { return true }
+        return store.syncFeedback.location == location
+            && (store.syncFeedback.stage != .silent || store.syncFeedback.warning != nil)
     }
 }

@@ -15,12 +15,15 @@ final class DailySyncTests: XCTestCase {
         let gate = TestSuspensionGate()
         transport.beforeFetch = { transport.beforeFetch = nil; await gate.wait() }
         let refresh = Task { await store.refresh() }
-        while !gate.isWaiting { await Task.yield() }
-        try await store.makeAsNeededChoreAvailable(choreID: id)
+        try await eventually { gate.isWaiting }
+        let expected = try XCTUnwrap(store.familyChores.first)
+        let action = Task { try await store.makeAsNeededChoreAvailable(choreID: id, expected: expected) }
+        try await eventually { store.pendingCount > 0 }
         let reopened = try HouseholdStore(repository: family.repository, clock: { family.clock.now }, automaticSync: false)
         XCTAssertEqual(reopened.dailyList().first?.turnOwnerID, family.hanna.id)
         XCTAssertGreaterThan(reopened.pendingCount, 0)
         gate.resume()
+        try await action.value
         await refresh.value
         try await store.synchronize()
         XCTAssertEqual(store.dailyList().count, 1)
@@ -44,6 +47,11 @@ final class DailySyncTests: XCTestCase {
         XCTAssertTrue(child.syncMessage.contains("iCloud storage"))
         XCTAssertEqual(child.pendingCount, 1)
         XCTAssertFalse(child.cloudIsReadOnly)
+        let warning = child.syncFeedback.warning
+        await child.refresh()
+        XCTAssertNil(child.errorMessage)
+        XCTAssertEqual(child.syncFeedback.warning, warning)
+        XCTAssertEqual(child.pendingCount, 1)
         server.failUploadAfter = nil
         await child.refresh()
         XCTAssertNil(child.errorMessage)
@@ -66,6 +74,7 @@ final class DailySyncTests: XCTestCase {
             memberID: family.hanna.id, date: store.today, state: .done))
         XCTAssertEqual(store.dailyList().first?.asNeededStatus, .open)
     }
+
     private func eventually(_ predicate: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
         let limit = ContinuousClock.now + .seconds(5)
         while !predicate(), ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(5)) }
@@ -167,7 +176,8 @@ final class DailySyncTests: XCTestCase {
             await family.store.refresh()
             XCTAssertNil(family.store.errorMessage)
             XCTAssertFalse(ChoreSyncStatus.isVisible(in: family.store))
-            pendingID = try XCTUnwrap(family.repository.pending(householdID: family.store.household!.id).first?.id)
+            let household = try XCTUnwrap(family.store.household)
+            pendingID = try XCTUnwrap(family.repository.pending(householdID: household.id).first?.id)
         }
         let reopened = try HouseholdStore(repository: HouseholdRepository(url: url), transport: transport,
             clock: { clock.now }, syncTiming: .init(initialRetry: 0.05))
@@ -196,5 +206,46 @@ final class DailySyncTests: XCTestCase {
         await family.store.refresh()
         XCTAssertEqual(family.store.pendingCount, 0)
         XCTAssertFalse(family.store.cloudIsReadOnly)
+    }
+
+    func testRetryBackoffResetsOnSuccessAndUsesTheServerFloor() throws {
+        let feedback = SyncFeedback(timing: .init())
+        for seconds in [3, 6, 12, 24, 48, 96, 192, 300, 300] {
+            let before = ContinuousClock.now
+            feedback.failed(CKError(.networkUnavailable))
+            let deadline = try XCTUnwrap(feedback.retryAt)
+            XCTAssertGreaterThanOrEqual(deadline, before + .seconds(seconds))
+            XCTAssertLessThanOrEqual(deadline, ContinuousClock.now + .seconds(seconds))
+        }
+        let before = ContinuousClock.now
+        feedback.failed(CKError(.serviceUnavailable, userInfo: [CKErrorRetryAfterKey: 600]))
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(feedback.retryAt), before + .seconds(600))
+        feedback.reset()
+        XCTAssertFalse(feedback.isRateLimited)
+        feedback.failed(CKError(.zoneBusy))
+        XCTAssertLessThanOrEqual(try XCTUnwrap(feedback.retryAt), ContinuousClock.now + .seconds(3))
+    }
+
+    func testSlowStartupReconciliationAndAnEditShareOneAutomaticUpload() async throws {
+        let transport = TestTransport(server: TestCloudServer(), account: "owner")
+        let family = try TestFamily(transport: transport)
+        let id = try family.chore()
+        try await family.store.connect()
+        let store = try HouseholdStore(repository: family.repository, transport: transport, clock: { family.clock.now })
+        let gate = TestSuspensionGate()
+        transport.beforeFetch = { transport.beforeFetch = nil; await gate.wait() }
+        let count = transport.uploadedIDs.count
+        store.refreshDate()
+        let startup = Task { try await store.reconcileAccountMembershipLockAutomatically() }
+        try await eventually { gate.isWaiting }
+        try store.setCompletion(choreID: id, memberID: family.hanna.id, date: store.today, state: .done)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(store.pendingCount, 1)
+        XCTAssertEqual(transport.uploadedIDs.count, count)
+        gate.resume()
+        try await startup.value
+        try await eventually { store.pendingCount == 0 && !store.isSyncing }
+        XCTAssertEqual(transport.uploadedIDs.count, count + 1)
+        XCTAssertNil(store.errorMessage)
     }
 }

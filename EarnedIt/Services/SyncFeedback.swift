@@ -3,7 +3,7 @@ import Observation
 
 /// Only typed CloudKit information crosses the presentation boundary.
 struct CloudFailure {
-    static let storageMessage = "iCloud storage is full. Free up space in Settings under your name, then iCloud, or ask the family owner to check their storage."
+    static let storageMessage = "iCloud storage is full. Open Settings, tap your name, then iCloud to free up space. The family owner may also need to check their storage."
     private(set) var codes: Set<CKError.Code> = []
     private(set) var retryAfter: TimeInterval = 0
 
@@ -67,6 +67,7 @@ final class SyncFeedback {
     private var timer: Task<Void, Never>?
     private(set) var stage = Stage.silent
     private(set) var warning: String?
+    private var storageFull = false
     private(set) var retryAt: ContinuousClock.Instant?
     private var serverDeadline: ContinuousClock.Instant?
     private var attempts = 0
@@ -76,7 +77,11 @@ final class SyncFeedback {
     var canRetry: Bool { warning != nil || stage == .delayed }
 
     func message(hasChanges: Bool) -> String? {
-        if let warning { return warning }
+        if let warning {
+            return storageFull && hasChanges
+                ? warning + " Your changes are saved here. Sync will retry automatically."
+                : warning
+        }
         switch stage {
         case .silent: return nil
         case .syncing: return "Syncing…"
@@ -106,6 +111,7 @@ final class SyncFeedback {
         let cloud = CloudFailure(error)
         let retryable = cloud.isTemporary || error is CancellationError
         if !retryable || cloud.codes.contains(.quotaExceeded) {
+            storageFull = retryable && cloud.codes.contains(.quotaExceeded)
             warning = cloud.message ?? (error as? HouseholdError)?.errorDescription
                 ?? "Unable to sync. Please try again later."
         }
@@ -123,6 +129,7 @@ final class SyncFeedback {
         timer = nil
         stage = .silent
         warning = nil
+        storageFull = false
         serverDeadline = nil
         retryAt = nil
         attempts = 0

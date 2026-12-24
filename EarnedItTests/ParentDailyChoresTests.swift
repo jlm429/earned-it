@@ -111,4 +111,45 @@ final class ParentDailyChoresTests: XCTestCase {
         XCTAssertEqual(preview.filter(\.missed).map(\.member.id), [family.alek.id])
         XCTAssertEqual(store.choreDays(ending: store.day).flatMap(\.outstanding).count, 9)
     }
+
+    func testTwoOfflineParentsOpenAndCompleteOneTurnAndRetainTheLosingContribution() async throws {
+        let server = TestCloudServer()
+        let family = try TestFamily(transport: TestTransport(server: server, account: "owner"))
+        let owner = family.store
+        let id = try owner.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+            memberIDs: [family.hanna.id, family.alek.id], schedulingMode: .asNeeded,
+            firstAlternatingMemberID: family.hanna.id)
+        try await owner.connect()
+        let location = try XCTUnwrap(owner.session.location)
+        let repository = try HouseholdRepository(inMemory: true)
+        let other = try HouseholdStore(repository: repository,
+            transport: TestTransport(server: server, account: "other"), clock: { family.clock.now }, automaticSync: false)
+        try await other.join(url: XCTUnwrap(URL(string: "https://test.invalid/\(location.zoneName)")))
+        try other.requestProfiles([family.parent.id], deviceName: "Test tablet")
+        try await other.synchronize()
+        try await owner.synchronize()
+        try owner.approve(XCTUnwrap(owner.pendingRequests.first), memberIDs: [family.parent.id])
+        try await owner.synchronize()
+        try await other.synchronize()
+        try other.selectProfile(family.parent.id)
+        for store in [owner, other] {
+            let expected = try XCTUnwrap(store.familyChores.first)
+            try await store.makeAsNeededChoreAvailable(choreID: id, expected: expected)
+            try store.completeOutstanding(XCTUnwrap(store.outstandingPreview.first))
+        }
+        try await owner.synchronize()
+        try await other.synchronize()
+        try await owner.synchronize()
+        XCTAssertEqual(owner.snapshot, other.snapshot)
+        for store in [owner, other] {
+            XCTAssertEqual(store.dailyList().count, 1)
+            XCTAssertEqual(store.allowanceWeek(for: family.hanna.id).accountedCount, 1)
+            XCTAssertEqual(store.nextAlternatingOwner(choreID: id)?.id, family.alek.id)
+            XCTAssertEqual(store.assignmentReview?.contributions, [family.hanna.displayName])
+            XCTAssertEqual(store.pendingCount, 0)
+        }
+        let reopened = try HouseholdStore(repository: repository, clock: { family.clock.now }, automaticSync: false)
+        XCTAssertEqual(reopened.snapshot.assignmentReviews(through: reopened.day).count, 1)
+        XCTAssertEqual(reopened.dailyList(), owner.dailyList())
+    }
 }

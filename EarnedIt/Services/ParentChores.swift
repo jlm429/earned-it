@@ -108,3 +108,44 @@ extension HouseholdStore {
                                   open: projection.openOccurrence, members: members)
     }
 }
+
+/// Keep a displaced assignment reviewable without transferring its completion
+/// to another occurrence or consuming an extra turn.
+struct AssignmentReview: Identifiable, Equatable {
+    let id: UUID
+    let day: CivilDay
+    let title: String
+    let contributions: [String]
+
+    var explanation: String {
+        if contributions.isEmpty {
+            return "The shared chore history took precedence. This assignment didn’t take effect."
+        }
+        let names = contributions.formatted(.list(type: .and))
+        return "The shared chore history took precedence. The completion for \(names) on this assignment didn’t count. Check the accepted assignment before making a correction."
+    }
+}
+
+extension HouseholdSnapshot {
+    func assignmentReviews(through today: CivilDay) -> [AssignmentReview] {
+        var accepted: [UUID: Set<UUID>] = [:]
+        var contributions: [UUID: [UUID: DailyStateKind]] = [:]
+        for fact in orderedFacts {
+            if case .asNeededOccurrenceCompletion(let value) = fact.body {
+                contributions[value.occurrenceID, default: [:]][value.memberID] = value.state
+            }
+        }
+        return orderedFacts.compactMap { fact in
+            guard case .asNeededOccurrence(let open) = fact.body, open.day <= today,
+                  !isChoreDeleted(open.choreID, on: open.day) else { return nil }
+            if accepted[open.choreID] == nil {
+                let projection = asNeededProjection(choreID: open.choreID, through: today)
+                accepted[open.choreID] = Set(projection.occurrences.map(\.activationFactID))
+            }
+            guard accepted[open.choreID]?.contains(fact.id) == false,
+                  let revision = revisions.first(where: { $0.id == open.revisionID }) else { return nil }
+            let names = members.filter { contributions[open.id]?[$0.id] == .done }.map(\.displayName)
+            return AssignmentReview(id: fact.id, day: open.day, title: revision.title, contributions: names)
+        }
+    }
+}
