@@ -205,6 +205,49 @@ final class DailySyncTests: XCTestCase {
         }
     }
 
+    func testDelayedRefreshReportsUnrecordedSkipAndWithdrawalWithoutReplayingEither() async throws {
+        for skip in [true, false] {
+            let transport = TestTransport(server: TestCloudServer(), account: "owner")
+            let family = try TestFamily(transport: transport)
+            let id = try family.store.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+                memberIDs: [family.hanna.id, family.alek.id], schedulingMode: .asNeeded,
+                firstAlternatingMemberID: family.hanna.id)
+            if !skip { try family.store.activateAsNeededChore(choreID: id) }
+            try await family.store.connect()
+            let store = try HouseholdStore(repository: family.repository, transport: transport,
+                clock: { family.clock.now }, syncTiming: .init(indicator: .milliseconds(30), initialRetry: 0.2))
+            let original = try XCTUnwrap(store.assignment(for: id))
+            let uploads = transport.uploadedIDs
+            let action: AsNeededConfigurationView.Action
+            if skip {
+                action = .skip(original)
+            } else {
+                action = .withdraw(try XCTUnwrap(store.dailyList().first))
+            }
+            let gate = TestSuspensionGate()
+            transport.beforeFetch = { transport.beforeFetch = nil; await gate.wait() }
+            transport.fetchError = CKError(.accountTemporarilyUnavailable)
+            let task = Task { await action.perform(in: store) }
+            try await eventually { gate.isWaiting && store.syncFeedback.stage == .syncing }
+            gate.resume()
+            let notice = await task.value
+            XCTAssertTrue(notice?.contains(skip ? "skip Hanna" : "withdraw") == true)
+            XCTAssertTrue(notice?.contains("Bins") == true)
+            XCTAssertNil(store.errorMessage)
+            XCTAssertTrue(ChoreSyncStatus.isVisible(in: store))
+            XCTAssertNil(store.syncFeedback.warning)
+            XCTAssertNotNil(store.syncFeedback.retryAt)
+            XCTAssertEqual(store.pendingCount, 0)
+            let calls = transport.fetchCalls
+            transport.fetchError = nil
+            try await eventually { transport.fetchCalls > calls && !ChoreSyncStatus.isVisible(in: store) }
+            XCTAssertEqual(store.assignment(for: id)?.controlHead, original.controlHead)
+            XCTAssertEqual(store.assignment(for: id)?.open?.id, original.open?.id)
+            XCTAssertEqual(store.nextAlternatingOwner(choreID: id)?.id, family.hanna.id)
+            XCTAssertEqual(transport.uploadedIDs, uploads)
+        }
+    }
+
     func testDelayedFeedbackDoesNotCancelUploadOrAcknowledgeANewerEdit() async throws {
         let transport = TestTransport(server: TestCloudServer(), account: "owner")
         let family = try TestFamily(transport: transport)

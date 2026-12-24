@@ -50,12 +50,46 @@ struct AsNeededConfigurationView: View {
     @State private var addingChore = false
     @State private var editing: ChoreRevision?
     @State private var deleting: ChoreRevision?
-    @State private var updatingChoreID: UUID?
+    @State private var updating = false
+    @State private var actionNotice: String?
     @State private var withdrawing: DailyChore?
 
-    private func presentActionError(_ error: Error) {
-        if !CloudFailure(error).codes.isEmpty, ChoreSyncStatus.isVisible(in: store) { return }
-        store.errorMessage = error.userFacingDescription
+    enum Action {
+        case skip(AsNeededAssignment)
+        case withdraw(DailyChore)
+
+        @MainActor
+        func perform(in store: HouseholdStore) async -> String? {
+            do {
+                switch self {
+                case .skip(let assignment):
+                    try await store.skipNextAlternatingChildAfterRefreshing(expected: assignment)
+                case .withdraw(let chore):
+                    guard let id = chore.occurrenceID else { throw HouseholdError.unavailableDay }
+                    try await store.withdrawAsNeededOccurrenceAfterRefreshing(choreID: chore.choreID, occurrenceID: id)
+                }
+                return nil
+            } catch {
+                let guidance = (error as? HouseholdError)?.errorDescription ?? "Check the assignment and try again."
+                switch self {
+                case .skip(let assignment):
+                    return "Couldn’t skip \(assignment.names) for “\(assignment.revision.title)”. \(guidance)"
+                case .withdraw(let chore):
+                    return "Couldn’t withdraw “\(chore.configuration.title)”. \(guidance)"
+                }
+            }
+        }
+    }
+
+    private func run(_ action: Action) {
+        guard !updating else { return }
+        updating = true
+        actionNotice = nil
+        Task {
+            actionNotice = await action.perform(in: store)
+            updating = false
+            if let actionNotice { AccessibilityNotification.Announcement(actionNotice).post() }
+        }
     }
 
     private func hasEligibleChildrenToday(_ chore: ChoreRevision) -> Bool {
@@ -105,7 +139,7 @@ struct AsNeededConfigurationView: View {
                                 withdrawing = occurrence
                             }
                             .buttonStyle(.bordered)
-                            .disabled(!occurrence.completedMembers.isEmpty || updatingChoreID != nil)
+                            .disabled(!occurrence.completedMembers.isEmpty || updating)
                             .accessibilityIdentifier("withdraw-availability-\(chore.title.accessibilitySlug)")
                             if !occurrence.completedMembers.isEmpty {
                                 Text("Correct completed contributions before withdrawing.")
@@ -119,23 +153,16 @@ struct AsNeededConfigurationView: View {
                             }
                             AssignChoreButton(assignment: assignment,
                                 title: completedCount > 0 ? "Make Available Again" : "Make Available")
-                                .disabled(updatingChoreID != nil)
+                                .disabled(updating)
                             if chore.mode == .alternating,
                                let next = assignment.members.first,
                                Set(ChoreRules.eligibleMembers(for: chore, on: store.day,
                                                              snapshot: store.snapshot).map(\.id)).count > 1 {
                                 Button("Skip \(next.displayName)", systemImage: "arrow.right.circle") {
-                                    guard updatingChoreID == nil else { return }
-                                    updatingChoreID = chore.choreID
-                                    Task {
-                                        defer { updatingChoreID = nil }
-                                        do {
-                                            try await store.skipNextAlternatingChildAfterRefreshing(expected: assignment)
-                                        } catch { presentActionError(error) }
-                                    }
+                                    run(.skip(assignment))
                                 }
                                 .buttonStyle(.bordered)
-                                .disabled(updatingChoreID != nil)
+                                .disabled(updating)
                                 .accessibilityIdentifier("skip-next-\(chore.title.accessibilitySlug)")
                             }
                         }
@@ -163,6 +190,25 @@ struct AsNeededConfigurationView: View {
             }
         }
         .themedListBackground()
+        .safeAreaInset(edge: .bottom) {
+            if let actionNotice {
+                HStack {
+                    Label(actionNotice, systemImage: "exclamationmark.triangle")
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("as-needed-action-notice")
+                    Spacer(minLength: 8)
+                    Button {
+                        self.actionNotice = nil
+                    } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Dismiss notice")
+                }
+                .padding(.leading).padding(.vertical, 8)
+                .background(.regularMaterial)
+            }
+        }
         .navigationTitle("As Needed")
         .sheet(isPresented: $addingChore) { ResponsibilityFormView(weekday: .monday, schedulingMode: .asNeeded) }
         .sheet(item: $editing) { chore in ResponsibilityFormView(weekday: chore.weekday, existing: chore) }
@@ -181,16 +227,9 @@ struct AsNeededConfigurationView: View {
             get: { withdrawing != nil }, set: { if !$0 { withdrawing = nil } }
         ), titleVisibility: .visible) {
             Button("Withdraw Availability", role: .destructive) {
-                guard let occurrence = withdrawing, let occurrenceID = occurrence.occurrenceID else { return }
-                updatingChoreID = occurrence.choreID
-                Task {
-                    defer { updatingChoreID = nil; withdrawing = nil }
-                    do {
-                        try await store.withdrawAsNeededOccurrenceAfterRefreshing(
-                            choreID: occurrence.choreID, occurrenceID: occurrenceID
-                        )
-                    } catch { presentActionError(error) }
-                }
+                guard let occurrence = withdrawing else { return }
+                withdrawing = nil
+                run(.withdraw(occurrence))
             }
             Button("Cancel", role: .cancel) {}
         } message: {
