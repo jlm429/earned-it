@@ -152,7 +152,7 @@ enum ChoreRules {
                     $0.choreID == choreID && $0.day == day
                 }), let original = snapshot.revisions.first(where: { $0.id == deletion.revisionID }) {
                     let membersByID = Dictionary(uniqueKeysWithValues: snapshot.members.map { ($0.id, $0) })
-                    return deletion.resolvedOccurrences.compactMap { occurrence in
+                    return deletion.resolvedOccurrences.enumerated().compactMap { index, occurrence in
                         let members = occurrence.eligibleMemberIDs.compactMap { membersByID[$0] }
                         guard !members.isEmpty else { return nil }
                         return DailyChore(
@@ -164,7 +164,8 @@ enum ChoreRules {
                             excusedMemberIDs: Set(occurrence.excusedMemberIDs),
                             occurrenceDisposition: nil, occurrenceID: occurrence.id,
                             asNeededStatus: .completed, isActiveOccurrence: false,
-                            isDeleted: true, today: today
+                            isDeleted: true, today: today,
+                            assignmentNumber: deletion.resolvedOccurrences.count > 1 ? index + 1 : nil
                         )
                     }
                 }

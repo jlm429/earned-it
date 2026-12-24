@@ -25,15 +25,19 @@ enum FamilyActivityRules {
         }
         let projection = ChoreProjection(snapshot: snapshot, today: today)
         func assignmentTitle(_ revision: ChoreRevision, on day: CivilDay, factID: UUID,
-                             completion: DatedCompletion? = nil) -> String {
+                             completion: DatedCompletion? = nil, withdrawn: Bool = false) -> String {
             guard revision.schedulingMode == .asNeeded else { return revision.title }
-            let rows = projection.asNeeded(revision.choreID).assignments(on: day, revisionID: revision.id)
+            let accepted = projection.asNeeded(revision.choreID)
+            let rows = withdrawn
+                ? accepted.occurrences.filter { $0.day == day && $0.revisionID == revision.id }
+                : accepted.assignments(on: day, revisionID: revision.id)
             guard rows.count > 1, let index = rows.firstIndex(where: { row in
                 if let completion { return row.contributionFactIDs[completion.memberID] == factID }
                 return row.activationFactID == factID
             }) else { return revision.title }
             let repeated = rows.contains { row in
                 guard row.id != rows[index].id else { return false }
+                if withdrawn { return row.status == .withdrawn }
                 if let completion {
                     let other = row.contributions[completion.memberID]
                     return other?.state == completion.state && other?.recordedByMemberID == completion.recordedByMemberID
@@ -54,6 +58,11 @@ enum FamilyActivityRules {
             var punt: ProjectedPunt?
             var swap: ProjectedSwap?
             let author = fact.authorMemberID.flatMap { snapshot.member($0) }
+            func describeWithdrawnActivation(_ revision: ChoreRevision, _ occurrence: ProjectedAsNeededOccurrence) {
+                title = "Earlier assignment"
+                let chore = assignmentTitle(revision, on: occurrence.day, factID: occurrence.activationFactID, withdrawn: true)
+                detail = "\(chore) was assigned for \(occurrence.day) and later withdrawn."
+            }
             switch fact.body {
             case .bonusAward(let award) where author?.role == .parent:
                 isChoreActivity = false
@@ -104,24 +113,32 @@ enum FamilyActivityRules {
             case .asNeededOccurrence(let occurrence):
                 guard author?.role == .parent,
                       let revision = snapshot.revisions.first(where: { $0.id == occurrence.revisionID }),
-                      projection.asNeeded(occurrence.choreID)
-                        .occurrences.contains(where: { $0.activationFactID == fact.id }) else { return nil }
+                      let accepted = projection.asNeeded(occurrence.choreID)
+                        .occurrences.first(where: { $0.activationFactID == fact.id }) else { return nil }
                 targets = recipients(revision, on: occurrence.day)
-                title = "Chore available"
-                detail = "\(assignmentTitle(revision, on: occurrence.day, factID: fact.id)) is available today."
-                if let owner = occurrence.assignedMemberID { detail += " It is \(name(owner))’s turn." }
                 day = occurrence.day
+                if accepted.status == .withdrawn {
+                    describeWithdrawnActivation(revision, accepted)
+                } else {
+                    title = "Chore available"
+                    detail = "\(assignmentTitle(revision, on: occurrence.day, factID: fact.id)) is available today."
+                    if let owner = occurrence.assignedMemberID { detail += " It is \(name(owner))’s turn." }
+                }
             case .occurrence(let occurrence):
                 guard author?.role == .parent,
                       let revision = snapshot.revisions.first(where: { $0.id == occurrence.revisionID }) else { return nil }
-                if revision.schedulingMode == .asNeeded,
-                   !projection.asNeeded(occurrence.choreID).occurrences.contains(where: { $0.activationFactID == fact.id }) {
-                    return nil
-                }
                 targets = recipients(revision, on: occurrence.day)
+                day = occurrence.day
+                if revision.schedulingMode == .asNeeded {
+                    guard let accepted = projection.asNeeded(occurrence.choreID)
+                        .occurrences.first(where: { $0.activationFactID == fact.id }) else { return nil }
+                    if accepted.status == .withdrawn {
+                        describeWithdrawnActivation(revision, accepted)
+                        break
+                    }
+                }
                 title = occurrence.state == .available ? "Chore available" : "Chore not needed"
                 detail = "\(assignmentTitle(revision, on: occurrence.day, factID: fact.id)): \(occurrence.state == .available ? "available" : "not needed") on \(occurrence.day)."
-                day = occurrence.day
             case .scheduledOccurrenceRestoration(let restoration):
                 guard author?.role == .parent,
                       let revision = snapshot.revisions.first(where: { $0.id == restoration.revisionID }) else { return nil }
@@ -132,11 +149,12 @@ enum FamilyActivityRules {
             case .asNeededOccurrenceResolution(let resolution):
                 guard author?.role == .parent,
                       let revision = snapshot.revisions.first(where: { $0.id == resolution.revisionID }),
-                      projection.asNeeded(resolution.choreID)
-                        .occurrences.contains(where: { $0.closureFactID == fact.id && $0.status == .withdrawn }) else { return nil }
+                      let accepted = projection.asNeeded(resolution.choreID)
+                        .occurrences.first(where: { $0.closureFactID == fact.id && $0.status == .withdrawn }) else { return nil }
                 targets = recipients(revision, on: resolution.day)
                 title = "Chore withdrawn"
-                detail = "\(revision.title) is no longer needed on \(resolution.day)."
+                let chore = assignmentTitle(revision, on: resolution.day, factID: accepted.activationFactID, withdrawn: true)
+                detail = "Your parent withdrew \(chore) for \(resolution.day)."
                 day = resolution.day
             case .asNeededTurnAdvance(let advance):
                 guard author?.role == .parent,

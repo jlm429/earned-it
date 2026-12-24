@@ -118,13 +118,14 @@ enum AllowanceService {
                     $0.memberID == childID && $0.day == day && $0.isExcused
                 }) { return [] }
             let required = chores.filter { !$0.isNotNeeded && $0.requiredMemberIDs.contains(childID) }
+            let links = required.filter { day > current || !$0.state(for: childID).isAccountedFor }
             return required.map { chore in
-                let repeated = chore.assignmentNumber != nil && required.contains {
-                    $0.choreID == chore.choreID && $0.occurrenceID != chore.occurrenceID
-                }
+                let state = chore.state(for: childID)
+                let repeated = chore.assignmentNumber != nil && (day > current || !state.isAccountedFor)
+                    && links.contains { $0.choreID == chore.choreID && $0.occurrenceID != chore.occurrenceID }
                 return WeeklyItem(choreID: chore.choreID, occurrenceID: chore.occurrenceID, day: day,
                                   title: repeated ? chore.displayTitle : chore.configuration.title,
-                                  state: chore.state(for: childID))
+                                  state: state)
             }
         }
         let revision = snapshot.allowances.filter { $0.memberID == childID && $0.effectiveWeek <= start }
