@@ -69,8 +69,18 @@ final class ParentChoreControlsTests: XCTestCase {
         try store.selectProfile(family.hanna.id)
         let activity = store.activity
         XCTAssertEqual(activity.filter { $0.title == "Chore available" }.map(\.detail), ["Bins is available today."])
-        XCTAssertEqual(Set(activity.filter { $0.detail.contains("later withdrawn") }.map(\.detail)).count, 2)
-        XCTAssertEqual(Set(activity.filter { $0.title == "Chore withdrawn" }.map(\.detail)).count, 2)
+        XCTAssertEqual(activity.filter { $0.title == "Earlier assignment" }.map(\.detail),
+                       Array(repeating: "Bins was assigned for \(store.day) and later withdrawn.", count: 2))
+        XCTAssertEqual(activity.filter { $0.title == "Chore withdrawn" }.map(\.detail),
+                       Array(repeating: "Your parent withdrew Bins for \(store.day).", count: 2))
+
+        try store.selectProfile(family.parent.id)
+        try store.completeOutstanding(XCTUnwrap(store.outstandingPreview.first))
+        try store.activateAsNeededChore(choreID: id)
+        try store.completeOutstanding(XCTUnwrap(store.outstandingPreview.first))
+        try store.selectProfile(family.hanna.id)
+        XCTAssertEqual(store.activity.filter { $0.title == "Chore available" }.map(\.detail),
+                       ["Bins · Assignment 2 is available today.", "Bins · Assignment 1 is available today."])
     }
 
     func testWeeklyLinksNumberOnlyVisibleRepeatsAndKeepOrderAfterDeletion() throws {

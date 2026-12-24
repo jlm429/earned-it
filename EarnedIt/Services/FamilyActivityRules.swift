@@ -25,19 +25,15 @@ enum FamilyActivityRules {
         }
         let projection = ChoreProjection(snapshot: snapshot, today: today)
         func assignmentTitle(_ revision: ChoreRevision, on day: CivilDay, factID: UUID,
-                             completion: DatedCompletion? = nil, withdrawn: Bool = false) -> String {
+                             completion: DatedCompletion? = nil) -> String {
             guard revision.schedulingMode == .asNeeded else { return revision.title }
-            let accepted = projection.asNeeded(revision.choreID)
-            let rows = withdrawn
-                ? accepted.occurrences.filter { $0.day == day && $0.revisionID == revision.id }
-                : accepted.assignments(on: day, revisionID: revision.id)
+            let rows = projection.asNeeded(revision.choreID).assignments(on: day, revisionID: revision.id)
             guard rows.count > 1, let index = rows.firstIndex(where: { row in
                 if let completion { return row.contributionFactIDs[completion.memberID] == factID }
                 return row.activationFactID == factID
             }) else { return revision.title }
             let repeated = rows.contains { row in
                 guard row.id != rows[index].id else { return false }
-                if withdrawn { return row.status == .withdrawn }
                 if let completion {
                     let other = row.contributions[completion.memberID]
                     return other?.state == completion.state && other?.recordedByMemberID == completion.recordedByMemberID
@@ -60,8 +56,7 @@ enum FamilyActivityRules {
             let author = fact.authorMemberID.flatMap { snapshot.member($0) }
             func describeWithdrawnActivation(_ revision: ChoreRevision, _ occurrence: ProjectedAsNeededOccurrence) {
                 title = "Earlier assignment"
-                let chore = assignmentTitle(revision, on: occurrence.day, factID: occurrence.activationFactID, withdrawn: true)
-                detail = "\(chore) was assigned for \(occurrence.day) and later withdrawn."
+                detail = "\(revision.title) was assigned for \(occurrence.day) and later withdrawn."
             }
             switch fact.body {
             case .bonusAward(let award) where author?.role == .parent:
@@ -81,7 +76,7 @@ enum FamilyActivityRules {
                 guard nudgeIDs.insert(activityID).inserted else { return nil }
                 targets = [nudge.memberID]
                 title = "A little reminder"
-                detail = "Your parent reminded you about \(chore.displayTitle). It is still on your list today."
+                detail = "Your parent reminded you about \(chore.configuration.title). It is still on your list today."
                 day = today
             case .swapRequest(let request):
                 guard let projected = swaps.first(where: { $0.id == fact.id }) else { return nil }
@@ -149,12 +144,11 @@ enum FamilyActivityRules {
             case .asNeededOccurrenceResolution(let resolution):
                 guard author?.role == .parent,
                       let revision = snapshot.revisions.first(where: { $0.id == resolution.revisionID }),
-                      let accepted = projection.asNeeded(resolution.choreID)
-                        .occurrences.first(where: { $0.closureFactID == fact.id && $0.status == .withdrawn }) else { return nil }
+                      projection.asNeeded(resolution.choreID)
+                        .occurrences.contains(where: { $0.closureFactID == fact.id && $0.status == .withdrawn }) else { return nil }
                 targets = recipients(revision, on: resolution.day)
                 title = "Chore withdrawn"
-                let chore = assignmentTitle(revision, on: resolution.day, factID: accepted.activationFactID, withdrawn: true)
-                detail = "Your parent withdrew \(chore) for \(resolution.day)."
+                detail = "Your parent withdrew \(revision.title) for \(resolution.day)."
                 day = resolution.day
             case .asNeededTurnAdvance(let advance):
                 guard author?.role == .parent,
