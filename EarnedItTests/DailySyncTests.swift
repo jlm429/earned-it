@@ -248,6 +248,46 @@ final class DailySyncTests: XCTestCase {
         }
     }
 
+    func testFetchOnlyRetrySurvivesRecoveryAndFailedPreflightButNotSuccessfulSync() async throws {
+        let transport = TestTransport(server: TestCloudServer(), account: "owner")
+        let family = try TestFamily(transport: transport)
+        let issued = try await family.store.createChildInvitation(memberID: family.hanna.id)
+        let store = try HouseholdStore(repository: family.repository, transport: transport,
+            clock: { family.clock.now }, syncTiming: .init(initialRetry: 0.5))
+        transport.fetchError = CKError(.accountTemporarilyUnavailable)
+        await store.refresh()
+        XCTAssertEqual(store.pendingCount, 0)
+        let deadline = try XCTUnwrap(store.syncFeedback.retryAt)
+        let calls = transport.fetchCalls
+        transport.fetchError = nil
+        _ = try await store.recoverInvitation(issued.invitation)
+        transport.invitationValidationTimeFailures = 1
+        transport.invitationValidationTimeError = CKError(.networkFailure)
+        do {
+            _ = try await store.createChildInvitation(memberID: family.alek.id)
+            XCTFail("Expected preflight failure")
+        } catch {
+            XCTAssertEqual((error as? CKError)?.code, .networkFailure)
+        }
+        XCTAssertEqual(store.syncFeedback.retryAt, deadline)
+        XCTAssertEqual(transport.fetchCalls, calls)
+        try await eventually { transport.fetchCalls > calls && store.syncFeedback.retryAt == nil }
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now, deadline)
+        XCTAssertEqual(transport.fetchCalls, calls + 1)
+
+        transport.fetchError = CKError(.accountTemporarilyUnavailable)
+        await store.refresh()
+        XCTAssertEqual(store.pendingCount, 0)
+        let obsolete = try XCTUnwrap(store.syncFeedback.retryAt)
+        transport.fetchError = nil
+        _ = try await store.createChildInvitation(memberID: family.alek.id)
+        XCTAssertNil(store.syncFeedback.retryAt)
+        let afterSuccess = transport.fetchCalls
+        try await Task.sleep(until: obsolete + .milliseconds(150), clock: .continuous)
+        XCTAssertEqual(transport.fetchCalls, afterSuccess)
+        XCTAssertFalse(ChoreSyncStatus.isVisible(in: store))
+    }
+
     func testDelayedFeedbackDoesNotCancelUploadOrAcknowledgeANewerEdit() async throws {
         let transport = TestTransport(server: TestCloudServer(), account: "owner")
         let family = try TestFamily(transport: transport)

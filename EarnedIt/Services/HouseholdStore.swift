@@ -308,7 +308,8 @@ final class HouseholdStore {
         }
         let token = UUID()
         activeCloudMutationToken = token
-        let shouldRestoreScheduledSync = cancelScheduledSync && syncTask != nil && pendingCount > 0
+        let interruptedLocation = cancelScheduledSync && syncTask?.isCancelled == false ? session.location : nil
+        let interruptedGeneration = interruptedLocation == nil ? nil : transport?.accountGeneration
         if cancelScheduledSync {
             syncTask?.cancel()
             syncTask = nil
@@ -320,8 +321,12 @@ final class HouseholdStore {
                 activeCloudMutationToken = nil
                 resumeCloudMutationWaiters()
             }
-            if shouldRunDeferredSync { deferredAutomaticSync = false }
-            if shouldRunDeferredSync || (shouldRestoreScheduledSync && pendingCount > 0) {
+            if shouldRunDeferredSync {
+                deferredAutomaticSync = false
+                scheduleSync()
+            } else if ownsMutation, let interruptedLocation, session.location == interruptedLocation,
+                      transport?.accountGeneration == interruptedGeneration,
+                      pendingCount > 0 || (syncFeedback.location == interruptedLocation && syncFeedback.retryAt != nil) {
                 scheduleSync()
             }
         }
@@ -5020,7 +5025,7 @@ final class HouseholdStore {
         if isSyncing || activeSync != nil { syncAgain = true; return }
         if let syncTask, !syncTask.isCancelled { return }
         let retry = syncFeedback.location == location ? syncFeedback.retryAt : nil
-        enqueueSync(at: max(.now + .milliseconds(350), retry ?? .now))
+        enqueueSync(at: retry ?? .now + .milliseconds(350))
     }
 
     private func enqueueSync(at deadline: ContinuousClock.Instant) {
