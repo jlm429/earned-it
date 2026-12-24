@@ -30,6 +30,34 @@ final class DailySyncTests: XCTestCase {
         XCTAssertEqual(store.pendingCount, 0)
     }
 
+    func testActivityIncludesAcceptedSwapDuringQuotaFailureAndRetry() async throws {
+        let server = TestCloudServer()
+        let family = try TestFamily(transport: TestTransport(server: server, account: "owner"))
+        let store = family.store
+        try store.awardBonus(memberID: family.alek.id, text: "2", currencyCode: "USD", note: "", awardID: UUID())
+        try store.selectProfile(family.alek.id)
+        XCTAssertFalse(store.activity.isEmpty)
+        XCTAssertFalse(store.activity.contains(where: \.isChoreActivity))
+        try store.selectProfile(family.parent.id)
+        let chore = try family.chore(.alternating, ids: [family.hanna.id, family.alek.id])
+        try await store.connect()
+        try store.selectProfile(family.hanna.id)
+        try store.requestSwap(choreID: chore, recipientID: family.alek.id)
+        try await store.synchronize()
+        try store.selectProfile(family.alek.id)
+        let request = try XCTUnwrap(store.activity.compactMap(\.swap).first)
+        try store.decideSwap(requestFactID: request.id, kind: .accepted)
+        server.failUploadAfter = 0
+        server.uploadFailure = CKError(.quotaExceeded)
+        await store.refresh()
+        XCTAssertTrue(store.activity.contains { $0.isChoreActivity && $0.swap?.status == .accepted })
+        XCTAssertTrue(ChoreSyncStatus.isVisible(in: store))
+        XCTAssertTrue(store.syncFeedback.canRetry)
+        server.failUploadAfter = nil
+        await store.refresh()
+        XCTAssertFalse(ChoreSyncStatus.isVisible(in: store))
+    }
+
     func testChildQuotaKeepsChangesWithoutModalAndSuccessfulRetryClearsWarning() async throws {
         let server = TestCloudServer()
         let family = try TestFamily(transport: TestTransport(server: server, account: "owner"))

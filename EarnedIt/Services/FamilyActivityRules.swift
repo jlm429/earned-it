@@ -6,6 +6,7 @@ struct FamilyActivity: Identifiable, Equatable {
     let title: String
     let detail: String
     let day: CivilDay?
+    let isChoreActivity: Bool
     let punt: ProjectedPunt?
     var swap: ProjectedSwap? = nil
     var isAlertEligible = true
@@ -31,11 +32,13 @@ enum FamilyActivityRules {
             var title = ""
             var detail = ""
             var day: CivilDay?
+            var isChoreActivity = true
             var punt: ProjectedPunt?
             var swap: ProjectedSwap?
             let author = fact.authorMemberID.flatMap { snapshot.member($0) }
             switch fact.body {
             case .bonusAward(let award) where author?.role == .parent:
+                isChoreActivity = false
                 targets = [award.memberID]
                 title = "Bonus awarded"
                 detail = "\(name(award.recordedByMemberID)) awarded you \(award.amount.formatted())."
@@ -184,21 +187,25 @@ enum FamilyActivityRules {
                 detail = "\(name(completion.recordedByMemberID)) marked \(chore) \(completion.state.rawValue.lowercased()) for \(name(completion.memberID)) on \(completion.day)."
                 day = completion.day
             case .excuse(let excuse) where author?.role == .parent:
+                isChoreActivity = false
                 targets = [excuse.memberID]
                 title = excuse.isExcused ? "Day excused" : "Excuse removed"
                 detail = "\(excuse.day): \(excuse.isExcused ? "your day is excused" : "your usual requirements apply")."
                 day = excuse.day
             case .allowance(let allowance) where author?.role == .parent:
+                isChoreActivity = false
                 targets = [allowance.memberID]
                 title = "Allowance updated"
                 detail = "Your parent updated your allowance starting the week of \(allowance.effectiveWeek)."
                 day = allowance.effectiveWeek
             case .request(let request):
+                isChoreActivity = false
                 targets = parents(on: today)
                 title = "Profile access requested"
                 detail = "A family installation requested approved profile access. Review in Manage Family."
                 guard !snapshot.grants.contains(where: { $0.requestID == request.id }) else { return nil }
             case .grant(let grant) where author?.role == .parent:
+                isChoreActivity = false
                 targets = Set(snapshot.requests.first { $0.id == grant.requestID }?.memberIDs ?? [])
                 title = grant.memberIDs.isEmpty ? "Profile access removed" : "Profile access approved"
                 detail = "A parent updated this installation’s approved profiles."
@@ -207,7 +214,7 @@ enum FamilyActivityRules {
             if let authorID = fact.authorMemberID, punt == nil, swap == nil { targets.remove(authorID) }
             guard !targets.isEmpty else { return nil }
             return FamilyActivity(id: activityID, recipientIDs: targets, title: title, detail: detail, day: day,
-                                  punt: punt, swap: swap,
+                                  isChoreActivity: isChoreActivity, punt: punt, swap: swap,
                                   isAlertEligible: swap == nil || swap?.status == .pending)
         }
     }
