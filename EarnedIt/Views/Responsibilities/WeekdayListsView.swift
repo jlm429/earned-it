@@ -4,22 +4,19 @@ struct WeekdayListsView: View {
     @Environment(HouseholdStore.self) private var store
     var body: some View {
         List {
+            if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
             Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("Find your family's rhythm", systemImage: "calendar")
-                        .font(.system(.title2, design: .rounded, weight: .bold))
-                        .foregroundStyle(AppTheme.accent)
-                    Text("A few small habits, shared through the week.")
-                        .foregroundStyle(AppTheme.secondaryText)
-                }.padding(.vertical, 8)
-            }
-            Section {
+                NavigationLink("Chore History") { ChoreHistoryView() }
+                    .accessibilityIdentifier("chore-history-link")
                 NavigationLink("As Needed Chores") { AsNeededConfigurationView() }
                     .accessibilityIdentifier("as-needed-chores")
-            } header: {
-                Text("As Needed")
-            } footer: {
-                Text("Make these chores available only when your family needs them.")
+            }
+            Section("Outstanding Chores") {
+                ForEach(store.outstandingPreview) { item in
+                    OutstandingChoreRow(item: item).padding(.vertical, 4)
+                }
+                NavigationLink("All Outstanding & Missed") { ChoreHistoryView(outstandingOnly: true) }
+                    .accessibilityIdentifier("all-outstanding")
             }
             Section {
                 ForEach(store.household?.weekdayLists ?? []) { list in
@@ -42,13 +39,13 @@ struct WeekdayListsView: View {
             }
         }
         .themedListBackground()
-        .navigationTitle("Chores")
+        .navigationTitle("Manage Chores")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("weekday-lists")
     }
 }
 
-private struct AsNeededConfigurationView: View {
+struct AsNeededConfigurationView: View {
     @Environment(HouseholdStore.self) private var store
     @State private var addingChore = false
     @State private var editing: ChoreRevision?
@@ -83,6 +80,7 @@ private struct AsNeededConfigurationView: View {
 
     var body: some View {
         List {
+            if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
             Section {
                 ForEach(chores) { chore in
                     VStack(alignment: .leading, spacing: 8) {
@@ -101,15 +99,16 @@ private struct AsNeededConfigurationView: View {
                         }
                         if let occurrence = openOccurrence(chore) {
                             let owner = occurrence.turnOwner?.displayName
-                            let openDay = occurrence.day.date(in: store.calendar).formatted(
-                                date: .abbreviated, time: .omitted
-                            )
+                            let openDay = AppCalendar.displayDay(occurrence.day, calendar: store.calendar)
                             let availability = occurrence.day == store.day ? "Available Now"
                                 : "Available since \(openDay)"
                             Label("\(availability)\(owner.map { " for \($0)" } ?? "")",
                                   systemImage: "circle.dotted")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.blue)
+                            ForEach(occurrence.outstanding) { item in
+                                OutstandingChoreRow(item: item)
+                            }
                             Button("Withdraw Availability", systemImage: "xmark.circle") {
                                 withdrawing = occurrence
                             }
@@ -127,20 +126,12 @@ private struct AsNeededConfigurationView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .accessibilityIdentifier("next-turn-\(chore.title.accessibilitySlug)")
                             }
-                            Button(completedCount > 0 ? "Make Available Again" : "Make Available",
-                                   systemImage: "plus.circle") {
-                                guard updatingChoreID == nil else { return }
-                                updatingChoreID = chore.choreID
-                                Task {
-                                    defer { updatingChoreID = nil }
-                                    do { try await store.makeAsNeededChoreAvailable(choreID: chore.choreID) }
-                                    catch { store.errorMessage = error.userFacingDescription }
-                                }
+                            if let assignment = store.assignment(for: chore.choreID),
+                               assignment.revision.id == chore.id {
+                                AssignChoreButton(assignment: assignment,
+                                    title: completedCount > 0 ? "Make Available Again" : "Make Available")
+                                    .disabled(updatingChoreID != nil)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(updatingChoreID != nil || chore.effectiveDay > store.day
-                                      || !hasEligibleChildrenToday(chore))
-                            .accessibilityIdentifier("make-available-\(chore.title.accessibilitySlug)")
                             if chore.mode == .alternating,
                                let next = store.nextAlternatingOwner(choreID: chore.choreID),
                                Set(ChoreRules.eligibleMembers(for: chore, on: store.day,
@@ -235,6 +226,7 @@ private struct WeekdayConfigurationView: View {
 
     var body: some View {
         List {
+            if ChoreSyncStatus.isVisible(in: store) { ChoreSyncStatus() }
             Section {
                 ForEach(chores) { chore in
                     VStack(alignment: .leading, spacing: 6) {

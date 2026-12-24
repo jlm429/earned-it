@@ -29,4 +29,86 @@ final class ParentDailyChoresTests: XCTestCase {
         XCTAssertTrue(reopened.dailyList(on: monday).isEmpty)
         XCTAssertTrue(reopened.allowanceWeek(for: family.hanna.id, containing: monday).items.isEmpty)
     }
+
+    func testPriorWeekOwnerAndAllowanceUseTheHouseholdDayAndStayIndependent() throws {
+        let family = try TestFamily()
+        let store = family.store
+        try store.saveAllowance(memberID: family.hanna.id, text: "10", currencyCode: "USD",
+                                locale: Locale(identifier: "en_US"))
+        let id = try store.saveChore(weekday: .monday, title: "Table", mode: .alternating,
+            memberIDs: [family.hanna.id, family.alek.id], firstAlternatingMemberID: family.hanna.id)
+        let monday = store.today
+        family.move(to: "2026-09-15T03:30:00Z")
+        let current = try XCTUnwrap(store.outstandingPreview.first)
+        XCTAssertEqual(current.chore.day.rawValue, "2026-09-14")
+        XCTAssertEqual(current.member.id, family.alek.id)
+        XCTAssertFalse(current.missed)
+        let prior = try XCTUnwrap(store.choreDays(ending: store.day.adding(days: -7, calendar: store.calendar))
+            .first?.outstanding.first)
+        XCTAssertEqual(prior.chore.choreID, id)
+        XCTAssertEqual(prior.member.id, family.hanna.id)
+        XCTAssertTrue(prior.missed)
+        XCTAssertNotEqual(prior.id, current.id)
+        XCTAssertFalse(store.allowanceWeek(for: family.hanna.id, containing: monday).earned)
+        try store.completeOutstanding(prior)
+        let week = store.allowanceWeek(for: family.hanna.id, containing: monday)
+        XCTAssertTrue(week.earned)
+        XCTAssertEqual(week.accountedCount, 1)
+        XCTAssertEqual(week.amount?.minorUnits, 1000)
+        XCTAssertEqual(store.outstandingPreview.first?.id, current.id)
+        let count = store.snapshot.orderedFacts.count
+        XCTAssertThrowsError(try store.completeOutstanding(prior))
+        try store.setCompletion(choreID: id, memberID: family.hanna.id, date: monday, state: .done)
+        XCTAssertEqual(store.snapshot.orderedFacts.count, count)
+        family.move(to: "2026-09-21T16:00:00Z")
+        XCTAssertEqual(store.dailyList().first?.turnOwnerID, family.hanna.id)
+    }
+
+    func testAssignmentAndHistoricalCorrectionNeverConsumeTheNextTurnTwice() async throws {
+        let family = try TestFamily()
+        let store = family.store
+        let id = try store.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+            memberIDs: [family.hanna.id, family.alek.id], schedulingMode: .asNeeded,
+            firstAlternatingMemberID: family.hanna.id)
+        let first = try XCTUnwrap(store.familyChores.first)
+        XCTAssertEqual(first.members.map(\.id), [family.hanna.id])
+        try await store.makeAsNeededChoreAvailable(choreID: id, expected: first)
+        family.move(to: "2026-09-08T16:00:00Z")
+        let missed = try XCTUnwrap(store.outstandingPreview.first)
+        XCTAssertTrue(missed.missed)
+        XCTAssertEqual(missed.member.id, family.hanna.id)
+        try store.completeOutstanding(missed)
+        let next = try XCTUnwrap(store.familyChores.first)
+        XCTAssertEqual(next.members.map(\.id), [family.alek.id])
+        try await store.makeAsNeededChoreAvailable(choreID: id, expected: next)
+        XCTAssertThrowsError(try store.completeOutstanding(missed))
+        do {
+            try await store.makeAsNeededChoreAvailable(choreID: id, expected: first)
+            XCTFail("Stale assignment should fail")
+        } catch { XCTAssertEqual(error as? HouseholdError, .unavailableDay) }
+        XCTAssertEqual(store.dailyList().first?.turnOwnerID, family.alek.id)
+        XCTAssertEqual(store.snapshot.asNeededProjection(choreID: id, through: store.day).occurrences.count, 2)
+        XCTAssertEqual(store.allowanceWeek(for: family.hanna.id).accountedCount, 1)
+        try store.selectProfile(family.alek.id)
+        XCTAssertTrue(store.outstandingPreview.isEmpty)
+        XCTAssertTrue(store.familyChores.isEmpty)
+        XCTAssertThrowsError(try store.completeOutstanding(missed))
+    }
+
+    func testPreviewIncludesRecentMissEvenWithManyNewChoresAndFiltersNeutralRows() throws {
+        let family = try TestFamily()
+        let store = family.store
+        _ = try family.chore()
+        try store.setExcused(memberID: family.hanna.id, date: store.today, excused: true)
+        let skipped = try family.chore()
+        try store.markOccurrenceNotNeeded(choreID: skipped, date: store.today)
+        family.move(to: "2026-09-08T16:00:00Z")
+        for name in ["Lunch", "Bins", "Dishes", "Plants"] {
+            _ = try store.saveChore(weekday: .tuesday, title: name, mode: .all, memberIDs: [])
+        }
+        let preview = store.outstandingPreview
+        XCTAssertEqual(preview.count, 3)
+        XCTAssertEqual(preview.filter(\.missed).map(\.member.id), [family.alek.id])
+        XCTAssertEqual(store.choreDays(ending: store.day).flatMap(\.outstanding).count, 9)
+    }
 }

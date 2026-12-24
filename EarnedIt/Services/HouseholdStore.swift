@@ -1025,8 +1025,16 @@ final class HouseholdStore {
         )), recordedByMemberID: parent.id)
     }
 
-    func makeAsNeededChoreAvailable(choreID: UUID) async throws {
+    func makeAsNeededChoreAvailable(choreID: UUID, expected: AsNeededAssignment? = nil) async throws {
         try requireParent()
+        if let expected {
+            guard expected.id == choreID, expected.day == day, expected.open == nil,
+                  let current = assignment(for: choreID), current.open == nil,
+                  current.controlHead == expected.controlHead, current.revision.id == expected.revision.id,
+                  current.members.map(\.id) == expected.members.map(\.id) else {
+                throw HouseholdError.unavailableDay
+            }
+        }
         // A peer may already have closed an occurrence that still looks open here.
         // Fresh opens carry their own expected head and assignment in the journal.
         if snapshot.asNeededProjection(choreID: choreID, through: day).openOccurrence != nil {

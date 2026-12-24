@@ -1,0 +1,110 @@
+import Foundation
+
+/// A scheduled chore repeats its ID across weeks. A member can also have several
+/// distinct as-needed assignments on the same day.
+struct OutstandingChore: Identifiable {
+    struct ID: Hashable {
+        let choreID: UUID
+        let occurrenceID: UUID?
+        let day: CivilDay
+        let memberID: UUID
+    }
+
+    let chore: DailyChore
+    let member: FamilyMember
+    var id: ID {
+        ID(choreID: chore.choreID, occurrenceID: chore.occurrenceID, day: chore.day, memberID: member.id)
+    }
+    var missed: Bool { chore.state(for: member.id) == .missed }
+    var status: String { missed ? "Missed" : "Outstanding" }
+    var anyOne: Bool { chore.configuration.mode == .anyOne }
+}
+
+extension DailyChore {
+    var outstanding: [OutstandingChore] {
+        guard isActiveOccurrence, !isDeleted, !isNotNeeded, !isFullyComplete, day <= today else { return [] }
+        return remainingMembers.filter { !isExcused($0.id) }.map { OutstandingChore(chore: self, member: $0) }
+    }
+}
+
+struct ParentChoreDay: Identifiable {
+    let id: CivilDay
+    let chores: [DailyChore]
+    var outstanding: [OutstandingChore] { chores.flatMap(\.outstanding) }
+}
+
+struct AsNeededAssignment: Identifiable {
+    let revision: ChoreRevision
+    let day: CivilDay
+    let controlHead: UUID?
+    let open: ProjectedAsNeededOccurrence?
+    let members: [FamilyMember]
+    var id: UUID { revision.choreID }
+    var names: String { members.map(\.displayName).formatted(.list(type: .and)) }
+    var label: String {
+        if members.isEmpty { return "No eligible children today" }
+        if open != nil { return "Assigned to \(names)" }
+        if revision.mode == .alternating { return "Next turn: \(names)" }
+        return revision.mode == .anyOne ? "Any one of \(names)" : names
+    }
+}
+
+@MainActor
+extension HouseholdStore {
+    func choreDays(ending end: CivilDay) -> [ParentChoreDay] {
+        guard let household, let parent = selectedMember, parent.role == .parent else { return [] }
+        return (0..<7).compactMap { offset in
+            let date = min(end, day).adding(days: -offset, calendar: calendar)
+            guard date >= household.createdDay else { return nil }
+            let rows = dailyList(on: date.date(in: calendar))
+            return ParentChoreDay(id: date, chores: ChoreRules.visibleList(rows, to: parent))
+        }
+    }
+
+    var outstandingPreview: [OutstandingChore] {
+        let recent = choreDays(ending: day).flatMap(\.outstanding)
+        var preview = Array(recent.prefix(3))
+        if !preview.contains(where: \.missed), let missed = recent.first(where: \.missed) {
+            preview[preview.count - 1] = missed
+        }
+        return preview
+    }
+
+    func completeOutstanding(_ item: OutstandingChore) throws {
+        try PermissionService.requireParent(selectedMember)
+        let date = item.chore.day.date(in: calendar)
+        guard let current = dailyList(on: date).first(where: {
+            $0.configuration.id == item.chore.configuration.id && $0.occurrenceID == item.chore.occurrenceID
+        }), current.outstanding.contains(where: { $0.id == item.id }) else {
+            throw HouseholdError.unavailableDay
+        }
+        try setCompletion(choreID: current.choreID, occurrenceID: current.occurrenceID,
+                          memberID: item.member.id, date: date, state: .done)
+    }
+
+    var familyChores: [AsNeededAssignment] {
+        guard selectedMember?.role == .parent else { return [] }
+        return Set(snapshot.revisions.map(\.choreID)).compactMap { assignment(for: $0) }.sorted {
+            let order = $0.revision.title.localizedStandardCompare($1.revision.title)
+            return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
+        }
+    }
+
+    func assignment(for id: UUID) -> AsNeededAssignment? {
+        guard let revision = snapshot.configuration(choreID: id, on: day),
+              revision.schedulingMode == .asNeeded, !revision.isArchived,
+              !snapshot.isChoreDeleted(id, on: day) else { return nil }
+        let projection = snapshot.asNeededProjection(choreID: id, through: day)
+        let members: [FamilyMember]
+        if let open = projection.openOccurrence {
+            let assigned = open.responsibilityOwnerID ?? open.assignedMemberID
+            members = (assigned.map { [$0] } ?? open.eligibleMemberIDs).compactMap { snapshot.member($0) }
+        } else if revision.mode == .alternating {
+            members = nextAlternatingOwner(choreID: id).map { [$0] } ?? []
+        } else {
+            members = ChoreRules.eligibleMembers(for: revision, on: day, snapshot: snapshot)
+        }
+        return AsNeededAssignment(revision: revision, day: day, controlHead: projection.controlHeadID,
+                                  open: projection.openOccurrence, members: members)
+    }
+}
