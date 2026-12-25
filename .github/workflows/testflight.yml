@@ -435,6 +435,7 @@ jobs:
           echo "Uploading the IPA to App Store Connect for TestFlight processing."
           xcrun altool --upload-app \
             -f "$ipa_path" \
+            --apple-id 6809452728 \
             --api-key "$APP_STORE_CONNECT_API_KEY_ID" \
             --api-issuer "$APP_STORE_CONNECT_ISSUER_ID" \
             --p8-file-path "$key_path"
