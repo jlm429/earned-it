@@ -212,7 +212,8 @@ final class FamilyPolishTests: XCTestCase {
         XCTAssertNotEqual(first, second)
         try family.store.nudge(choreID: chore, occurrenceID: second)
         try family.store.selectProfile(family.hanna.id)
-        XCTAssertEqual(family.store.activity.filter { $0.title == "A little reminder" }.count, 1)
+        XCTAssertEqual(family.store.activity.filter { $0.title == "A little reminder" }.map(\.detail),
+                       ["Your parent reminded you about Bins. It is still on your list today."])
     }
 
     func testNudgeAlertPermissionRelaunchAndNoCompletedBacklog() async throws {

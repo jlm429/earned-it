@@ -35,6 +35,9 @@ struct DailyChore: Identifiable, Equatable {
     let isActiveOccurrence: Bool
     let isDeleted: Bool
     let today: CivilDay
+    var deletionLocked = false
+    var assignmentNumber: Int?
+    var displayTitle: String { configuration.assignmentTitle(number: assignmentNumber) }
 
     var id: UUID { occurrenceID ?? configuration.choreID }
     var choreID: UUID { configuration.choreID }
@@ -82,6 +85,39 @@ struct DailyChore: Identifiable, Equatable {
     }
 }
 
+final class ChoreProjection {
+    let snapshot: HouseholdSnapshot
+    let today: CivilDay
+    lazy var swaps = SwapRules.project(snapshot: snapshot, today: today)
+    private var accepted: [UUID: AsNeededControlProjection] = [:]
+
+    init(snapshot: HouseholdSnapshot, today: CivilDay) {
+        self.snapshot = snapshot
+        self.today = today
+    }
+
+    convenience init(snapshot: HouseholdSnapshot, rotationDay: CivilDay, choreID: UUID) {
+        let horizon = snapshot.orderedFacts.reduce(rotationDay) { day, fact in
+            switch fact.body {
+            case .asNeededOccurrence(let open) where open.choreID == choreID: max(day, open.day)
+            case .asNeededTurnAdvance(let skip) where skip.choreID == choreID: max(day, skip.day)
+            case .occurrence(let open) where open.choreID == choreID && open.state == .available: max(day, open.day)
+            case .alternatingTurnAdvance(let skip) where skip.choreID == choreID: max(day, skip.day)
+            default: day
+            }
+        }
+        self.init(snapshot: snapshot, today: horizon)
+    }
+
+    func asNeeded(_ id: UUID, on day: CivilDay? = nil) -> AsNeededControlProjection {
+        if let day, day > today { return snapshot.asNeededProjection(choreID: id, through: day) }
+        if let projection = accepted[id] { return projection }
+        let projection = snapshot.asNeededProjection(choreID: id, through: today)
+        accepted[id] = projection
+        return projection
+    }
+}
+
 enum ChoreRules {
     static func visibleList(_ chores: [DailyChore], to member: FamilyMember) -> [DailyChore] {
         let current = chores.filter { !$0.isDeleted }
@@ -98,10 +134,16 @@ enum ChoreRules {
     }
 
     static func dailyList(snapshot: HouseholdSnapshot, day: CivilDay, today: CivilDay) -> [DailyChore] {
+        dailyList(day: day, projection: ChoreProjection(snapshot: snapshot, today: today))
+    }
+
+    static func dailyList(day: CivilDay, projection: ChoreProjection) -> [DailyChore] {
+        let snapshot = projection.snapshot
+        let today = projection.today
         guard let household = snapshot.household else { return [] }
         let weekday = household.calendar.component(.weekday, from: day.date(in: household.calendar))
         let choreIDs = Set(snapshot.revisions.map(\.choreID))
-        let swaps = SwapRules.project(snapshot: snapshot, today: today)
+        let swaps = projection.swaps
         return choreIDs.flatMap { choreID -> [DailyChore] in
             guard let revision = snapshot.configuration(choreID: choreID, on: day) else { return [] }
             let recorded = snapshot.recordedAssignments.filter { $0.choreID == choreID && $0.day == day }
@@ -110,7 +152,7 @@ enum ChoreRules {
                     $0.choreID == choreID && $0.day == day
                 }), let original = snapshot.revisions.first(where: { $0.id == deletion.revisionID }) {
                     let membersByID = Dictionary(uniqueKeysWithValues: snapshot.members.map { ($0.id, $0) })
-                    return deletion.resolvedOccurrences.compactMap { occurrence in
+                    return deletion.resolvedOccurrences.enumerated().compactMap { index, occurrence in
                         let members = occurrence.eligibleMemberIDs.compactMap { membersByID[$0] }
                         guard !members.isEmpty else { return nil }
                         return DailyChore(
@@ -122,7 +164,8 @@ enum ChoreRules {
                             excusedMemberIDs: Set(occurrence.excusedMemberIDs),
                             occurrenceDisposition: nil, occurrenceID: occurrence.id,
                             asNeededStatus: .completed, isActiveOccurrence: false,
-                            isDeleted: true, today: today
+                            isDeleted: true, today: today,
+                            assignmentNumber: deletion.resolvedOccurrences.count > 1 ? index + 1 : nil
                         )
                     }
                 }
@@ -188,17 +231,18 @@ enum ChoreRules {
             }
 
             if revision.schedulingMode == .asNeeded {
-                let projected = snapshot.asNeededProjection(choreID: choreID, through: day).occurrences.filter {
-                    $0.day == day && $0.revisionID == revision.id && $0.status != .withdrawn
-                }
+                // Resolve competing opens before filtering to the requested civil day.
+                // Otherwise an older losing open can reappear in last week’s allowance.
+                let accepted = projection.asNeeded(choreID, on: day)
+                let projected = accepted.assignments(on: day, revisionID: revision.id)
                 let membersByID = Dictionary(uniqueKeysWithValues: snapshot.members.map { ($0.id, $0) })
                 let excusedIDs = Set(snapshot.excuses.filter {
                     $0.day == day && $0.isExcused
                 }.map(\.memberID))
-                return projected.compactMap { occurrence in
+                return projected.enumerated().compactMap { index, occurrence in
                     let ownerID = occurrence.responsibilityOwnerID ?? occurrence.assignedMemberID ?? (revision.mode == .alternating
                         ? alternatingOwner(choreID: choreID, on: occurrence.day, snapshot: snapshot,
-                                           calendar: household.calendar)?.id : nil)
+                                           calendar: household.calendar, asNeededProjection: accepted, swaps: swaps)?.id : nil)
                     let members = revision.mode == .alternating
                         ? ownerID.flatMap { membersByID[$0] }.map { [$0] } ?? []
                         : occurrence.eligibleMemberIDs.compactMap { membersByID[$0] }
@@ -213,7 +257,8 @@ enum ChoreRules {
                         historicalContributions: [], excusedMemberIDs: excusedIDs,
                         occurrenceDisposition: nil, occurrenceID: occurrence.id,
                         asNeededStatus: occurrence.status, isActiveOccurrence: true,
-                        isDeleted: false, today: today
+                        isDeleted: false, today: today, deletionLocked: snapshot.deletedChoreIDs.contains(choreID),
+                        assignmentNumber: projected.count > 1 ? index + 1 : nil
                     )
                 }
             }
@@ -223,8 +268,7 @@ enum ChoreRules {
             let occurrenceExists = scheduled
             let scheduledMembers = occurrenceExists ? eligibleMembers(for: revision, on: day, snapshot: snapshot) : []
             let occurrence = resolveOccurrence(revision: revision, scheduledMembers: scheduledMembers,
-                                               choreID: choreID, day: day, snapshot: snapshot,
-                                               calendar: household.calendar, swaps: swaps)
+                                               choreID: choreID, day: day, projection: projection)
             let disposition = snapshot.scheduledOccurrence(
                 choreID: choreID, revisionID: revision.id, on: day,
                 hasDone: occurrence.activeContributions.contains { $0.state == .done }
@@ -251,11 +295,11 @@ enum ChoreRules {
                               occurrenceDisposition: notNeeded ? disposition : nil,
                               occurrenceID: nil, asNeededStatus: nil,
                               isActiveOccurrence: occurrenceExists, isDeleted: false,
-                              today: today)]
+                              today: today, deletionLocked: snapshot.deletedChoreIDs.contains(choreID))]
         }.sorted {
             let titleOrder = $0.configuration.title.localizedStandardCompare($1.configuration.title)
             if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
-            return $0.id.uuidString < $1.id.uuidString
+            return $0.choreID.uuidString < $1.choreID.uuidString
         }
     }
 
@@ -271,14 +315,20 @@ enum ChoreRules {
               !revision.isArchived, !snapshot.isChoreDeleted(choreID, on: day),
               revision.mode == .alternating,
               revision.schedulingMode == .asNeeded else { return nil }
-        return alternatingOwner(choreID: choreID, on: day, snapshot: snapshot,
-                                calendar: snapshot.household?.calendar ?? AppCalendar.current)
+        return rotationOwner(choreID: choreID, on: day, projection: ChoreProjection(snapshot: snapshot, today: day))
     }
 
     static func rotationOwner(choreID: UUID, on day: CivilDay,
                               snapshot: HouseholdSnapshot) -> FamilyMember? {
-        alternatingOwner(choreID: choreID, on: day, snapshot: snapshot,
-                         calendar: snapshot.household?.calendar ?? AppCalendar.current)
+        rotationOwner(choreID: choreID, on: day,
+                      projection: ChoreProjection(snapshot: snapshot, rotationDay: day, choreID: choreID))
+    }
+
+    static func rotationOwner(choreID: UUID, on day: CivilDay,
+                              projection: ChoreProjection) -> FamilyMember? {
+        alternatingOwner(choreID: choreID, on: day, snapshot: projection.snapshot,
+                         calendar: projection.snapshot.household?.calendar ?? AppCalendar.current,
+                         asNeededProjection: projection.asNeeded(choreID, on: day), swaps: projection.swaps)
     }
 
     static func expectedAsNeededOwner(choreID: UUID, on day: CivilDay,
@@ -293,11 +343,12 @@ enum ChoreRules {
     }
 
     private static func resolveOccurrence(revision: ChoreRevision, scheduledMembers: [FamilyMember],
-                                          choreID: UUID, day: CivilDay, snapshot: HouseholdSnapshot,
-                                          calendar: Calendar, swaps: [ProjectedSwap]) -> ResolvedOccurrence {
+                                          choreID: UUID, day: CivilDay, projection: ChoreProjection) -> ResolvedOccurrence {
+        let snapshot = projection.snapshot
+        let swaps = projection.swaps
         var owner: FamilyMember?
         if revision.mode == .alternating, !scheduledMembers.isEmpty {
-            owner = alternatingOwner(choreID: choreID, on: day, snapshot: snapshot, calendar: calendar, swaps: swaps)
+            owner = rotationOwner(choreID: choreID, on: day, projection: projection)
             if let originalOwner = owner {
                 let scope = PuntScope(choreID: choreID, revisionID: revision.id, day: day, occurrenceID: nil)
                 owner = snapshot.member(PuntRules.project(scope: scope, originalOwnerID: originalOwner.id,
@@ -352,11 +403,11 @@ enum ChoreRules {
     private static func alternatingOwner(choreID: UUID, on day: CivilDay,
                                          snapshot: HouseholdSnapshot,
                                          calendar: Calendar,
-                                         asNeededProjection: AsNeededControlProjection? = nil,
+                                         asNeededProjection asNeeded: AsNeededControlProjection,
                                          swaps: [ProjectedSwap]? = nil) -> FamilyMember? {
         let exchanges = swaps ?? SwapRules.project(snapshot: snapshot, today: day)
         var revisionsByDay: [CivilDay: ChoreRevision] = [:]
-        for revision in snapshot.revisions where revision.choreID == choreID && revision.effectiveDay <= day {
+        for revision in snapshot.revisions where revision.choreID == choreID {
             revisionsByDay[revision.effectiveDay] = revision
         }
         let timeline = revisionsByDay.values.sorted { $0.effectiveDay < $1.effectiveDay }
@@ -376,7 +427,7 @@ enum ChoreRules {
         var eventDays: Set<CivilDay> = []
         for entry in timeline.enumerated() {
             let (index, revision) = entry
-            guard revision.mode == .alternating, !revision.isArchived,
+            guard revision.effectiveDay <= day, revision.mode == .alternating, !revision.isArchived,
                   revision.schedulingMode == .scheduled else { continue }
             let end = timeline.indices.contains(index + 1)
                 ? min(timeline[index + 1].effectiveDay, day.adding(days: 1, calendar: calendar))
@@ -390,10 +441,43 @@ enum ChoreRules {
                 occurrence = occurrence.adding(days: 7, calendar: calendar)
             }
         }
-        let asNeeded = asNeededProjection ?? snapshot.asNeededProjection(choreID: choreID, through: day)
-        eventDays.formUnion(asNeeded.occurrences.map(\.day))
-        eventDays.formUnion(asNeeded.turnAdvances.map(\.day))
-        let factOrder = Dictionary(uniqueKeysWithValues: snapshot.orderedFacts.enumerated().map { ($0.element.id, $0.offset) })
+        var factOrder: [UUID: Int] = [:]
+        var scheduledAssignments: [(day: CivilDay, index: Int, era: CivilDay)] = []
+        for (index, fact) in snapshot.orderedFacts.enumerated() {
+            factOrder[fact.id] = index
+            guard !asNeeded.occurrences.isEmpty else { continue }
+            let decision: (day: CivilDay, revisionID: UUID, memberID: UUID?)
+            switch fact.body {
+            case .completion(let value) where value.choreID == choreID && value.mode == .alternating:
+                decision = (value.day, value.revisionID, value.memberID)
+            case .occurrence(let value) where value.choreID == choreID && value.state == .notNeeded:
+                guard snapshot.scheduledNotNeededFactID(choreID: choreID, revisionID: value.revisionID,
+                                                       on: value.day) == fact.id else { continue }
+                decision = (value.day, value.revisionID, nil)
+            default:
+                continue
+            }
+            guard let revision = timeline.last(where: { $0.effectiveDay <= decision.day }),
+                  revision.id == decision.revisionID, revision.schedulingMode == .scheduled,
+                  let era = alternatingEraStarts[revision.id],
+                  revision.weekday.rawValue == calendar.component(.weekday, from: decision.day.date(in: calendar))
+            else { continue }
+            if let memberID = decision.memberID {
+                guard revision.memberIDs.contains(memberID),
+                      snapshot.member(memberID)?.isActive(on: decision.day) == true else { continue }
+            }
+            scheduledAssignments.append((decision.day, index, era))
+        }
+        for swap in snapshot.swapPrefix ?? exchanges where swap.wasAccepted && swap.request.scope.choreID == choreID {
+            guard let decision = swap.decisionFactID, let index = factOrder[decision],
+                  let era = alternatingEraStarts[swap.request.scope.revisionID] else { continue }
+            scheduledAssignments.append((swap.request.scope.day, index, era))
+            if !swap.repaymentCancelled {
+                scheduledAssignments.append((swap.request.repaymentDay, index, era))
+            }
+        }
+        eventDays.formUnion(asNeeded.occurrences.lazy.map(\.day).filter { $0 <= day })
+        eventDays.formUnion(asNeeded.turnAdvances.lazy.map(\.day).filter { $0 <= day })
 
         var priorOwnerID: UUID?
         var activeEraStart: CivilDay?
@@ -455,9 +539,14 @@ enum ChoreRules {
                                              eligibleIDs: eligibleIDs),
                               eligibleIDs.contains(ownerID) else { continue }
                         if eventDay == day && occurrence.status == .open { activeOwnerID = ownerID }
-                        if occurrence.consumedTurn || occurrence.isLegacy && occurrence.assignedMemberID == nil {
-                            priorOwnerID = ownerID
+                        if !occurrence.consumesTurnOnActivation {
+                            guard occurrence.status == .completed,
+                                  let closure = occurrence.closureFactID.flatMap({ factOrder[$0] }),
+                                  !scheduledAssignments.contains(where: {
+                                      $0.era == eventEraStart && $0.day > eventDay && $0.index < closure
+                                  }) else { continue }
                         }
+                        priorOwnerID = ownerID
                     }
                 }
             }

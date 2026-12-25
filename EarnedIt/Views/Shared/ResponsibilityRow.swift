@@ -23,7 +23,7 @@ struct ResponsibilityRow: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(chore.configuration.title).font(.headline)
+                    Text(chore.displayTitle).font(.headline)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(statusLabel).font(.subheadline).foregroundStyle(AppTheme.secondaryText)
                         .accessibilityIdentifier("full-status-\(chore.configuration.title.accessibilitySlug)")
@@ -52,6 +52,7 @@ struct ResponsibilityRow: View {
                         }
                         .frame(minHeight: 44).buttonStyle(.bordered)
                         .disabled(!store.canNudge(chore))
+                        .accessibilityValue(chore.assignmentNumber == nil ? "" : chore.displayTitle)
                         .accessibilityHint("Reminds children with unfinished work through Activity and enabled device notifications after sync. You can nudge again after one minute.")
                         .accessibilityIdentifier("nudge-\(chore.configuration.title.accessibilitySlug)")
                     }
@@ -145,7 +146,7 @@ struct ResponsibilityRow: View {
                     memberLabel(member, state: state)
                 }
                 .buttonStyle(PressFeedbackStyle())
-                .accessibilityLabel("\(member.displayName), \(chore.configuration.title), \(state.rawValue)")
+                .accessibilityLabel("\(member.displayName), \(chore.displayTitle), \(state.rawValue)")
                 .accessibilityValue(state.rawValue)
                 .accessibilityHint(state == .done ? "Tap to undo completion." : "Tap to mark done.")
                 .accessibilityAddTraits(state == .done ? .isSelected : [])
@@ -162,14 +163,14 @@ struct ResponsibilityRow: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("More states for \(member.displayName), \(chore.configuration.title)")
+                .accessibilityLabel("More states for \(member.displayName), \(chore.displayTitle)")
                 .accessibilityHint("Choose another chore state.")
                 .accessibilityIdentifier(stateMenuIdentifier(for: member))
             }
         } else {
             memberLabel(member, state: state)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(member.displayName), \(chore.configuration.title), \(state.rawValue)")
+                .accessibilityLabel("\(member.displayName), \(chore.displayTitle), \(state.rawValue)")
                 .accessibilityValue("View only")
                 .accessibilityIdentifier(stateIdentifier(for: member))
         }

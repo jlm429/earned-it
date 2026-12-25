@@ -923,6 +923,51 @@ final class EarnedItUITests: XCTestCase {
         keepScreenshot("alternating-other-child-hidden")
     }
 
+    func testParentDailyAssignmentManagementAndMissedCorrection() throws {
+        let fixture = ["--ui-test-store", "--ui-test-weekly-fixture", "--ui-test-family-polish",
+                       "--ui-test-hide-clock", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        func launch(_ extra: [String]) {
+            app.terminate()
+            app.launchArguments = fixture + extra
+            app.launch()
+            XCTAssertTrue(screen("parent-dashboard").waitForExistence(timeout: 8))
+        }
+        func completion(_ prefix: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "complete-\(prefix)-2026-09-07-")).firstMatch
+        }
+        func markDone(_ element: XCUIElement) {
+            XCTAssertTrue(element.waitForExistence(timeout: 5))
+            reveal(element)
+            XCTAssertGreaterThanOrEqual(element.frame.height, 44)
+            element.tap()
+            XCTAssertTrue(element.waitForNonExistence(timeout: 5))
+        }
+        launch(["--ui-test-reset"])
+        XCTAssertEqual(app.buttons["weekday-lists-link"].label, "Manage Chores")
+        XCTAssertTrue(app.buttons["weekday-lists-link"].isHittable)
+        keepScreenshot("daily-parent-home")
+        markDone(completion("feed-fish-hanna"))
+        tap("make-available-feed-fish")
+        XCTAssertTrue(waitForLabel(completion("feed-fish-hanna"), containing: "Assignment 2"))
+        tap("weekday-lists-link")
+        XCTAssertTrue(screen("weekday-lists").waitForExistence(timeout: 5))
+        keepScreenshot("daily-management")
+        markDone(completion("feed-fish-hanna"))
+        tap("as-needed-chores")
+        XCTAssertTrue(app.staticTexts["Completed 2 times today"].waitForExistence(timeout: 5))
+
+        let nextDay = ["--ui-test-date=2026-09-08T16:00:00Z", "--ui-test-dark", "--ui-test-reduce-motion"]
+        launch(nextDay)
+        keepScreenshot("daily-missed-dark")
+        markDone(completion("water-plants-alek"))
+        launch(nextDay)
+        XCTAssertFalse(completion("water-plants-alek").exists)
+        tap("chore-history-link")
+        XCTAssertTrue(screen("chore-history").waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(app.buttons["state-water-plants-alek"], containing: "Done"))
+        keepScreenshot("daily-history")
+    }
+
     func testParentActivatesAndCompletesAsNeededChore() {
         createFamily()
         addChild("Hanna")

@@ -16,7 +16,9 @@ The CloudKit schema used by the current transport includes the fact journal enve
 
 The store registers accepted synchronization before waiting for the exclusive cloud mutation boundary. Cancelling a caller releases only that caller's continuation, promptly and exactly once. The accepted job remains owned by the store; lifecycle mutations retain their existing exclusive boundary and reentrant task-local token. Calls waiting for the same job coalesce. A request received during a fetch reserves one trailing pass, so remote edits arriving after that fetch's snapshot or newly queued local facts are not silently omitted. Automatic scheduling shares this same job and still defers behind independent lifecycle work.
 
-All live callers await completion of the required passes. A failed pass can recover through an already queued pass; without queued work, its actual error returns. This adds no polling loop or unsolicited retry. View and debounce callers whose tasks were cancelled do not present stale errors. A `CancellationError` from incomplete transport work on a live caller displays an interrupted-update retry message. Other errors retain their existing descriptions, access classification and journal retention. A successful later retry is never evidence that an earlier interrupted pass finished.
+Routine sync acknowledges only the facts submitted in each upload. Later edits stay pending, even across termination. If transport work is interrupted or a temporary failure occurs, including a storage quota failure, automatic retries start after three seconds and double up to five minutes. CloudKit’s longest retry delay, including delays in partial failures, sets a minimum for both automatic and manual routine retries. A later success clears the warning and backoff.
+
+For a slow sync, chore screens show progress after three seconds, a waiting message after fifteen seconds and a Retry button after one minute. These thresholds span retries and never cancel a request. Quota and other definitive errors appear immediately. Rejected changes remain on the device and are shown separately from pending uploads.
 
 ### Automatic synchronization triggers
 
@@ -24,13 +26,13 @@ All live callers await completion of the required passes. A failed pass can reco
 | --- | --- |
 | Launch / installation session task | Refreshes the civil date and schedules a debounced sync for an attached household, alongside guarded membership reconciliation and invitation recovery. |
 | Scene becomes active | Refreshes the date and schedules sync; rechecks alert authorization. Returning from iOS Settings follows this path. |
-| Local source-fact mutation | The existing commit boundary schedules sync. Multiple arrivals use the 350 ms debounce, or reserve a trailing pass during active work. |
+| Local source-fact mutation | The existing commit boundary schedules sync. Edits share the first scheduled 350 ms delay or an existing retry deadline. Edits during a fetch reserve a trailing pass. |
 | iCloud account change | Invalidates account generation/recovery candidates, refreshes date and schedules guarded sync. |
 | Calendar day / significant time change | Refreshes the household date and schedules sync. Significant-time changes also reset the midnight timer. |
 | Foreground household midnight | One calendar-aware sleep refreshes the date and schedules sync; scene inactivity cancels the timer. |
 | Connect, join, invitation and lifecycle operations | Existing explicit synchronization remains within the corresponding identity and lifecycle checks. |
 | CloudKit database silent change hint | The enabled app delegate invokes validated synchronization and Activity processing, in foreground or background, with a 25-second callback watchdog. |
-| Manual action | Parent home, child home, Activity pull-to-refresh and root retry controls use the same synchronization boundary. |
+| Manual action | Pull-to-refresh on household lists, Retry on chore screens and root retry controls use the same synchronization boundary. |
 
 Opening Activity processes the current local feed and authorization; it does not itself fetch remote facts. Foreground devices can receive updates without manual refresh when a CloudKit database hint is delivered, or when another listed trigger runs. There is no continuous foreground listener or periodic polling. APNs hints are best effort and may be coalesced, delayed, throttled or dropped. A device remaining foreground with no delivered hint or local trigger can remain stale until a refresh or foreground transition. Notifications being off or denied does not disable sync, Activity or turn decisions. Background delivery also depends on system scheduling, Background App Refresh and process availability. Force quit can prevent wake.
 

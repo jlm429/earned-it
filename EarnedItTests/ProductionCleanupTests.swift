@@ -1095,6 +1095,28 @@ final class ProductionCleanupTests: XCTestCase {
                        order[1])
     }
 
+    func testConcurrentParentSkipRejectsTheStaleDisplayedTurn() async throws {
+        let fixture = try await connectedParentInstallation()
+        let owner = fixture.family.store
+        let guest = fixture.guest
+        let id = try owner.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+            memberIDs: [fixture.family.hanna.id, fixture.family.alek.id], schedulingMode: .asNeeded,
+            firstAlternatingMemberID: fixture.family.hanna.id)
+        try await owner.synchronize()
+        try await guest.synchronize()
+        let displayed = try XCTUnwrap(guest.assignment(for: id))
+        XCTAssertEqual(displayed.members.first?.id, fixture.family.hanna.id)
+        try owner.skipNextAlternatingChild(choreID: id)
+        try await owner.synchronize()
+        do {
+            try await guest.skipNextAlternatingChildAfterRefreshing(expected: displayed)
+            XCTFail("The second parent must not skip Alek")
+        } catch { XCTAssertEqual(error as? HouseholdError, .unavailableDay) }
+        XCTAssertEqual(guest.nextAlternatingOwner(choreID: id)?.id, fixture.family.alek.id)
+        XCTAssertEqual(guest.snapshot.asNeededProjection(choreID: id, through: guest.day).turnAdvances.count, 1)
+        XCTAssertEqual(guest.pendingCount, 0)
+    }
+
     func testSkipRefreshesChildCompletionAndSynchronizesAcrossThreeChildInstallations() async throws {
         let fixture = try await connectedParentInstallation()
         let nora = try fixture.family.store.saveMember(name: "Nora", role: .child, avatar: .star)
@@ -1120,7 +1142,14 @@ final class ProductionCleanupTests: XCTestCase {
 
         fixture.family.move(to: "2026-09-08T16:00:00Z")
         XCTAssertEqual(fixture.family.store.nextAlternatingOwner(choreID: chore)?.id, order[0])
-        try await fixture.family.store.skipNextAlternatingChildAfterRefreshing(choreID: chore)
+        let stale = try XCTUnwrap(fixture.family.store.assignment(for: chore))
+        do {
+            try await fixture.family.store.skipNextAlternatingChildAfterRefreshing(expected: stale)
+            XCTFail("A refreshed completion must not skip the newly revealed child")
+        } catch { XCTAssertEqual(error as? HouseholdError, .unavailableDay) }
+        let current = try XCTUnwrap(fixture.family.store.assignment(for: chore))
+        XCTAssertEqual(current.members.first?.id, order[1])
+        try await fixture.family.store.skipNextAlternatingChildAfterRefreshing(expected: current)
         XCTAssertEqual(fixture.family.store.nextAlternatingOwner(choreID: chore)?.id, order[2])
 
         try await fixture.family.store.synchronize()
@@ -1147,7 +1176,8 @@ final class ProductionCleanupTests: XCTestCase {
         try await fixture.guest.synchronize()
 
         fixture.guestTransport.fetchError = CKError(.networkFailure)
-        try await fixture.guest.skipNextAlternatingChildAfterRefreshing(choreID: chore)
+        let expected = try XCTUnwrap(fixture.guest.assignment(for: chore))
+        try await fixture.guest.skipNextAlternatingChildAfterRefreshing(expected: expected)
         try await fixture.guest.makeAsNeededChoreAvailable(choreID: chore)
         XCTAssertEqual(fixture.guest.pendingCount, 3)
         XCTAssertEqual(fixture.guest.dailyList().first { $0.choreID == chore }?.turnOwnerID, order[1])

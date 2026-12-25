@@ -14,9 +14,11 @@ struct FamilyActivityView: View {
 
     var body: some View {
         let items = Self.items(from: store.activity)
+        let hasChores = items.contains(where: \.isChoreActivity)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if hasChores && ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
                     if items.isEmpty {
                         ContentUnavailableView("You're all caught up", systemImage: "bubble.left.and.bubble.right",
                                                description: Text("New chore requests and family updates will appear here."))
@@ -30,6 +32,7 @@ struct FamilyActivityView: View {
                 .frame(maxWidth: .infinity)
             }
             .background(AppTheme.canvas)
+            .choreSyncInset(in: store, enabled: hasChores)
             .navigationTitle("Activity")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }

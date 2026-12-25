@@ -21,9 +21,10 @@ enum MetricsService {
         guard let household = snapshot.household else { return [] }
         let calendar = household.calendar
         let currentDay = CivilDay(today, calendar: calendar)
+        let projection = ChoreProjection(snapshot: snapshot, today: currentDay)
         return dates.map { date in
             let day = CivilDay(date, calendar: calendar)
-            let chores = ChoreRules.dailyList(snapshot: snapshot, day: day, today: currentDay)
+            let chores = ChoreRules.dailyList(day: day, projection: projection)
                 .filter { !$0.isNotNeeded }
             let states = chores.compactMap { $0.creditState(for: childID) }
             let excused = chores.contains { $0.isExcused(childID) }

@@ -109,7 +109,8 @@ final class RefreshStabilizationTests: XCTestCase {
         let lastSuccess = child.lastSyncedAt
         await child.refresh()
         XCTAssertEqual(child.lastSyncedAt, lastSuccess)
-        XCTAssertEqual(child.errorMessage, "Update interrupted. Your changes are kept. Pull to refresh to try again.")
+        XCTAssertNil(child.errorMessage)
+        XCTAssertNotNil(child.syncFeedback.retryAt)
         XCTAssertTrue(child.dailyList().contains { $0.choreID == old && $0.isActionableOccurrence })
         XCTAssertFalse(child.cloudAccessBlocked)
         transport.fetchError = nil
@@ -135,7 +136,8 @@ final class RefreshStabilizationTests: XCTestCase {
         server.uploadFailure = CancellationError()
         await family.store.refresh()
         XCTAssertEqual(family.store.pendingCount, pending)
-        XCTAssertNotNil(family.store.errorMessage)
+        XCTAssertNil(family.store.errorMessage)
+        XCTAssertNotNil(family.store.syncFeedback.retryAt)
         server.failUploadAfter = nil
         let reopened = try HouseholdStore(repository: family.repository, transport: ownerTransport,
             clock: { family.clock.now }, automaticSync: false)
@@ -151,7 +153,7 @@ final class RefreshStabilizationTests: XCTestCase {
                        reopened.snapshot.orderedFacts.count)
     }
 
-    func testQueuedRefreshRecoversInterruptedFetchAndRealNetworkFailureStillPresents() async throws {
+    func testQueuedRefreshRecoversInterruptedFetchAndNetworkFailurePlansRetryWithoutAlert() async throws {
         let server = TestCloudServer()
         let transport = TestTransport(server: server, account: "owner")
         let family = try TestFamily(transport: transport)
@@ -177,7 +179,8 @@ final class RefreshStabilizationTests: XCTestCase {
         transport.beforeParticipantIDReturn = nil
         transport.fetchError = CKError(.networkUnavailable)
         await family.store.refresh()
-        XCTAssertNotNil(family.store.errorMessage)
+        XCTAssertNil(family.store.errorMessage)
+        XCTAssertNotNil(family.store.syncFeedback.retryAt)
         XCTAssertEqual(family.store.syncMessage, "Sync needs attention. Changes are kept.")
     }
 }

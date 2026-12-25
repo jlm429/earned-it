@@ -46,6 +46,14 @@ final class HouseholdRepository {
         try context.fetch(FetchDescriptor<StoredFact>()).filter { $0.householdID == householdID }.map { try $0.fact() }
     }
 
+    func hasPending(householdID: UUID) throws -> Bool {
+        var query = FetchDescriptor<StoredFact>(predicate: #Predicate {
+            $0.householdID == householdID && !$0.uploaded && $0.rejectionReason == nil
+        })
+        query.fetchLimit = 1
+        return try !context.fetchIdentifiers(query).isEmpty
+    }
+
     func pending(householdID: UUID, includingRejected: Bool = false) throws -> [HouseholdFact] {
         try context.fetch(FetchDescriptor<StoredFact>()).filter { $0.householdID == householdID && !$0.uploaded && (includingRejected || $0.rejectionReason == nil) }
             .map { try $0.fact() }.sorted(by: HouseholdFact.precedes)

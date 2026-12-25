@@ -42,9 +42,72 @@ final class ParentChoreControlsTests: XCTestCase {
         let reopened = try HouseholdStore(repository: family.repository,
                                            clock: { family.clock.now }, automaticSync: false)
         XCTAssertEqual(reopened.dailyList().filter { $0.choreID == chore }.count, 2)
-        XCTAssertEqual(reopened.allowanceWeek(for: family.hanna.id).items.filter {
-            $0.choreID == chore
-        }.count, 2)
+        let titles = ["Unload dishwasher · Assignment 1", "Unload dishwasher · Assignment 2"]
+        XCTAssertTrue(reopened.allowanceWeek(for: family.hanna.id).dueToday.isEmpty)
+        try reopened.selectProfile(family.hanna.id)
+        let activity = reopened.activity
+        XCTAssertEqual(activity.filter { $0.title == "Chore available" }.count, 2)
+        XCTAssertEqual(activity.filter { $0.detail.contains("later withdrawn") }.count, 1)
+        XCTAssertEqual(activity.filter { $0.title == "Chore withdrawn" }.count, 1)
+        for title in titles {
+            XCTAssertEqual(activity.filter { $0.detail.contains(title + " is available") }.count, 1)
+            XCTAssertEqual(activity.filter { $0.detail.contains("marked " + title + " done") }.count, 1)
+        }
+    }
+
+    func testWithdrawnAvailabilityDoesNotDescribeTheReplacementAsWithdrawn() throws {
+        let family = try TestFamily()
+        let store = family.store
+        let id = try store.saveChore(weekday: .monday, title: "Bins", mode: .particular,
+                                     memberIDs: [family.hanna.id], schedulingMode: .asNeeded)
+        for _ in 0..<2 {
+            try store.activateAsNeededChore(choreID: id)
+            let open = try XCTUnwrap(store.assignment(for: id)?.open)
+            try store.withdrawAsNeededOccurrence(choreID: id, occurrenceID: open.id)
+        }
+        try store.activateAsNeededChore(choreID: id)
+        try store.selectProfile(family.hanna.id)
+        let activity = store.activity
+        XCTAssertEqual(activity.filter { $0.title == "Chore available" }.map(\.detail), ["Bins is available today."])
+        XCTAssertEqual(activity.filter { $0.title == "Earlier assignment" }.map(\.detail),
+                       Array(repeating: "Bins was assigned for \(store.day) and later withdrawn.", count: 2))
+        XCTAssertEqual(activity.filter { $0.title == "Chore withdrawn" }.map(\.detail),
+                       Array(repeating: "Your parent withdrew Bins for \(store.day).", count: 2))
+
+        try store.selectProfile(family.parent.id)
+        try store.completeOutstanding(XCTUnwrap(store.outstandingPreview.first))
+        try store.activateAsNeededChore(choreID: id)
+        try store.completeOutstanding(XCTUnwrap(store.outstandingPreview.first))
+        try store.selectProfile(family.hanna.id)
+        XCTAssertEqual(store.activity.filter { $0.title == "Chore available" }.map(\.detail),
+                       ["Bins · Assignment 2 is available today.", "Bins · Assignment 1 is available today."])
+    }
+
+    func testWeeklyLinksNumberOnlyVisibleRepeatsAndKeepOrderAfterDeletion() throws {
+        let family = try TestFamily()
+        let store = family.store
+        let child = family.hanna.id
+        let id = try store.saveChore(weekday: .monday, title: "Bins", mode: .particular,
+                                     memberIDs: [child], schedulingMode: .asNeeded)
+        var ids: [UUID] = []
+        for _ in 0..<2 {
+            try store.activateAsNeededChore(choreID: id)
+            XCTAssertEqual(store.allowanceWeek(for: child).dueToday.map(\.title), ["Bins"])
+            let open = try XCTUnwrap(store.assignment(for: id)?.open)
+            ids.append(open.id)
+            try store.setCompletion(choreID: id, occurrenceID: open.id, memberID: child, date: store.today, state: .done)
+        }
+        for occurrence in ids {
+            try store.setCompletion(choreID: id, occurrenceID: occurrence, memberID: child, date: store.today, state: .missed)
+        }
+        let titles = ["Bins · Assignment 1", "Bins · Assignment 2"]
+        XCTAssertEqual(store.allowanceWeek(for: child).dueToday.map(\.title), titles)
+        try store.deleteChore(id)
+        let retained = store.allowanceWeek(for: child).dueToday
+        XCTAssertEqual(retained.compactMap(\.occurrenceID), ids)
+        XCTAssertEqual(retained.map(\.title), titles)
+        family.move(to: "2026-09-08T16:00:00Z")
+        XCTAssertEqual(store.allowanceWeek(for: child).missing.map(\.title), titles)
     }
 
     func testThreeChildCompletionWithdrawalAndSkipAdvanceExactlyOnce() throws {
@@ -77,6 +140,11 @@ final class ParentChoreControlsTests: XCTestCase {
                                        memberID: order[1], date: family.clock.now, state: .done)
         XCTAssertEqual(family.store.nextAlternatingOwner(choreID: chore)?.id, order[2])
 
+        for memberID in order.prefix(2) {
+            XCTAssertEqual(family.store.allowanceWeek(for: memberID).items.filter {
+                $0.choreID == chore
+            }.map(\.title), ["Empty dishwasher"])
+        }
         try family.store.skipNextAlternatingChild(choreID: chore)
         XCTAssertEqual(family.store.nextAlternatingOwner(choreID: chore)?.id, order[0])
         XCTAssertEqual(family.store.allowanceWeek(for: order[2]).items.filter {
@@ -111,6 +179,8 @@ final class ParentChoreControlsTests: XCTestCase {
             $0.occurrenceID == completedOccurrenceIDs[0]
         })
         XCTAssertEqual(corrected.state(for: order[0]), .missed)
+        let projection = family.store.snapshot.asNeededProjection(choreID: chore, through: family.store.day)
+        XCTAssertEqual(projection.completedCount(on: family.store.day), 1)
         XCTAssertEqual(family.store.nextAlternatingOwner(choreID: chore)?.id, order[2])
         XCTAssertFalse(family.store.allowanceWeek(for: order[0]).items.contains {
             $0.occurrenceID == completedOccurrenceIDs[0] && $0.state == .done

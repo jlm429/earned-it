@@ -444,7 +444,7 @@ struct HouseholdFact: Codable, Equatable, Identifiable {
 }
 
 struct HouseholdSnapshot: Equatable {
-    let replaysSwaps: Bool
+    let swapPrefix: [ProjectedSwap]?
     private(set) var orderedFacts: [HouseholdFact] = []
     var household: Household?
     var members: [FamilyMember] = []
@@ -453,6 +453,7 @@ struct HouseholdSnapshot: Equatable {
     var recordedAssignments: [DatedCompletion] = []
     var occurrenceDispositions: [ChoreOccurrenceDisposition] = []
     var alternatingTurnAdvances: [AlternatingTurnAdvance] = []
+    private(set) var deletedChoreIDs: Set<UUID> = []
     var choreDeletions: [ChoreDeletion] = []
     var occurrenceAwareChoreDeletions: [OccurrenceAwareChoreDeletion] = []
     private(set) var creatorMemberID: UUID?
@@ -487,8 +488,8 @@ struct HouseholdSnapshot: Equatable {
         } ?? orderedFacts.endIndex
     }
 
-    init(facts: [HouseholdFact] = [], replaysSwaps: Bool = true) {
-        self.replaysSwaps = replaysSwaps
+    init(facts: [HouseholdFact] = [], swapPrefix: [ProjectedSwap]? = nil) {
+        self.swapPrefix = swapPrefix
         var membersByID: [UUID: FamilyMember] = [:]
         var creationSequence: [UUID: Int64] = [:]
         var completionsByKey: [String: DatedCompletion] = [:]
@@ -499,7 +500,6 @@ struct HouseholdSnapshot: Equatable {
         var invitationsByID: [UUID: FamilyInvitation] = [:]
         var claimsByInvitationID: [UUID: InvitationClaim] = [:]
         var revocationsByInvitationID: [UUID: InvitationRevocation] = [:]
-        var deletedChoreIDs: Set<UUID> = []
         orderedFacts = facts.sorted(by: HouseholdFact.precedes)
         for fact in orderedFacts {
             switch fact.body {

@@ -4,22 +4,19 @@ struct WeekdayListsView: View {
     @Environment(HouseholdStore.self) private var store
     var body: some View {
         List {
+            if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
             Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("Find your family's rhythm", systemImage: "calendar")
-                        .font(.system(.title2, design: .rounded, weight: .bold))
-                        .foregroundStyle(AppTheme.accent)
-                    Text("A few small habits, shared through the week.")
-                        .foregroundStyle(AppTheme.secondaryText)
-                }.padding(.vertical, 8)
-            }
-            Section {
+                NavigationLink("Chore History") { ChoreHistoryView() }
+                    .accessibilityIdentifier("chore-history-link")
                 NavigationLink("As Needed Chores") { AsNeededConfigurationView() }
                     .accessibilityIdentifier("as-needed-chores")
-            } header: {
-                Text("As Needed")
-            } footer: {
-                Text("Make these chores available only when your family needs them.")
+            }
+            Section("Outstanding Chores") {
+                ForEach(store.outstandingPreview) { item in
+                    OutstandingChoreRow(item: item).padding(.vertical, 4)
+                }
+                NavigationLink("All Outstanding & Missed") { ChoreHistoryView(outstandingOnly: true) }
+                    .accessibilityIdentifier("all-outstanding")
             }
             Section {
                 ForEach(store.household?.weekdayLists ?? []) { list in
@@ -42,38 +39,57 @@ struct WeekdayListsView: View {
             }
         }
         .themedListBackground()
-        .navigationTitle("Chores")
+        .choreSyncInset(in: store)
+        .navigationTitle("Manage Chores")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("weekday-lists")
     }
 }
 
-private struct AsNeededConfigurationView: View {
+struct AsNeededConfigurationView: View {
     @Environment(HouseholdStore.self) private var store
     @State private var addingChore = false
     @State private var editing: ChoreRevision?
     @State private var deleting: ChoreRevision?
-    @State private var updatingChoreID: UUID?
+    @State private var updating = false
+    @State private var actionNotice: String?
     @State private var withdrawing: DailyChore?
 
-    private var chores: [ChoreRevision] {
-        Set(store.snapshot.revisions.map(\.choreID)).compactMap {
-            store.snapshot.configuration(choreID: $0, on: store.tomorrow)
-        }.filter { $0.schedulingMode == .asNeeded && !$0.isArchived
-            && !store.snapshot.isChoreDeleted($0.choreID, on: store.day) }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    enum Action {
+        case skip(AsNeededAssignment)
+        case withdraw(DailyChore)
+
+        @MainActor
+        func perform(in store: HouseholdStore) async -> String? {
+            do {
+                switch self {
+                case .skip(let assignment):
+                    try await store.skipNextAlternatingChildAfterRefreshing(expected: assignment)
+                case .withdraw(let chore):
+                    guard let id = chore.occurrenceID else { throw HouseholdError.unavailableDay }
+                    try await store.withdrawAsNeededOccurrenceAfterRefreshing(choreID: chore.choreID, occurrenceID: id)
+                }
+                return nil
+            } catch {
+                let guidance = (error as? HouseholdError)?.errorDescription ?? "Check the assignment and try again."
+                switch self {
+                case .skip(let assignment):
+                    return "Couldn’t skip \(assignment.names) for “\(assignment.revision.title)”. \(guidance)"
+                case .withdraw(let chore):
+                    return "Couldn’t withdraw “\(chore.displayTitle)”. \(guidance)"
+                }
+            }
+        }
     }
 
-    private func todayOccurrences(_ chore: ChoreRevision) -> [DailyChore] {
-        store.dailyList().filter { $0.choreID == chore.choreID && $0.isAsNeededOccurrence }
-    }
-
-    private func openOccurrence(_ chore: ChoreRevision) -> DailyChore? {
-        guard let projected = store.snapshot.asNeededProjection(
-            choreID: chore.choreID, through: store.day
-        ).openOccurrence else { return nil }
-        return store.dailyList(on: projected.day.date(in: store.calendar)).first {
-            $0.occurrenceID == projected.id
+    private func run(_ action: Action) {
+        guard !updating else { return }
+        updating = true
+        actionNotice = nil
+        Task {
+            actionNotice = await action.perform(in: store)
+            updating = false
+            if let actionNotice { AccessibilityNotification.Announcement(actionNotice).post() }
         }
     }
 
@@ -82,92 +98,87 @@ private struct AsNeededConfigurationView: View {
     }
 
     var body: some View {
+        let projection = ChoreProjection(snapshot: store.snapshot, today: store.day)
+        let chores = store.managedAsNeededChores(projection: projection)
         List {
+            if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
             Section {
                 ForEach(chores) { chore in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(chore.title).font(.headline)
+                        let accepted = projection.asNeeded(chore.choreID)
+                        let assignment = store.assignment(for: chore.choreID, projection: accepted)
+                        let open = accepted.openOccurrence.flatMap { occurrence in
+                            ChoreRules.dailyList(day: occurrence.day, projection: projection).first {
+                                $0.occurrenceID == occurrence.id
+                            }
+                        }
+                        Text(open?.displayTitle ?? chore.title).font(.headline)
                         Text(chore.mode.title).font(.subheadline).foregroundStyle(.secondary)
                         if chore.effectiveDay > store.day {
                             Text("Starts tomorrow").font(.caption).foregroundStyle(.secondary)
                         }
-                        let occurrences = todayOccurrences(chore)
-                        let completedCount = occurrences.filter { $0.asNeededStatus == .completed }.count
+                        let completedCount = accepted.completedCount(on: store.day)
                         if completedCount > 0 {
                             Label("Completed \(completedCount) \(completedCount == 1 ? "time" : "times") today",
                                   systemImage: "checkmark.circle.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.green)
                         }
-                        if let occurrence = openOccurrence(chore) {
+                        if let occurrence = open {
                             let owner = occurrence.turnOwner?.displayName
-                            let openDay = occurrence.day.date(in: store.calendar).formatted(
-                                date: .abbreviated, time: .omitted
-                            )
+                            let openDay = AppCalendar.displayDay(occurrence.day, calendar: store.calendar)
                             let availability = occurrence.day == store.day ? "Available Now"
                                 : "Available since \(openDay)"
                             Label("\(availability)\(owner.map { " for \($0)" } ?? "")",
                                   systemImage: "circle.dotted")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.blue)
+                            ForEach(occurrence.outstanding) { item in
+                                OutstandingChoreRow(item: item)
+                            }
                             Button("Withdraw Availability", systemImage: "xmark.circle") {
                                 withdrawing = occurrence
                             }
                             .buttonStyle(.bordered)
-                            .disabled(!occurrence.completedMembers.isEmpty || updatingChoreID != nil)
+                            .disabled(!occurrence.completedMembers.isEmpty || updating)
+                            .accessibilityLabel(occurrence.assignmentNumber == nil
+                                ? "Withdraw Availability" : "Withdraw Availability, \(occurrence.displayTitle)")
                             .accessibilityIdentifier("withdraw-availability-\(chore.title.accessibilitySlug)")
                             if !occurrence.completedMembers.isEmpty {
                                 Text("Correct completed contributions before withdrawing.")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
-                        } else {
-                            if chore.mode == .alternating,
-                               let next = store.nextAlternatingOwner(choreID: chore.choreID) {
+                        } else if let assignment, assignment.open == nil {
+                            if chore.mode == .alternating, let next = assignment.members.first {
                                 Label("Whose Turn: \(next.displayName)", systemImage: "person.fill")
                                     .font(.subheadline.weight(.semibold))
                                     .accessibilityIdentifier("next-turn-\(chore.title.accessibilitySlug)")
                             }
-                            Button(completedCount > 0 ? "Make Available Again" : "Make Available",
-                                   systemImage: "plus.circle") {
-                                guard updatingChoreID == nil else { return }
-                                updatingChoreID = chore.choreID
-                                Task {
-                                    defer { updatingChoreID = nil }
-                                    do { try await store.makeAsNeededChoreAvailable(choreID: chore.choreID) }
-                                    catch { store.errorMessage = error.localizedDescription }
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(updatingChoreID != nil || chore.effectiveDay > store.day
-                                      || !hasEligibleChildrenToday(chore))
-                            .accessibilityIdentifier("make-available-\(chore.title.accessibilitySlug)")
+                            AssignChoreButton(assignment: assignment,
+                                title: completedCount > 0 ? "Make Available Again" : "Make Available")
+                                .disabled(updating)
                             if chore.mode == .alternating,
-                               let next = store.nextAlternatingOwner(choreID: chore.choreID),
+                               let next = assignment.members.first,
                                Set(ChoreRules.eligibleMembers(for: chore, on: store.day,
                                                              snapshot: store.snapshot).map(\.id)).count > 1 {
                                 Button("Skip \(next.displayName)", systemImage: "arrow.right.circle") {
-                                    guard updatingChoreID == nil else { return }
-                                    updatingChoreID = chore.choreID
-                                    Task {
-                                        defer { updatingChoreID = nil }
-                                        do {
-                                            try await store.skipNextAlternatingChildAfterRefreshing(
-                                                choreID: chore.choreID
-                                            )
-                                        } catch { store.errorMessage = error.localizedDescription }
-                                    }
+                                    run(.skip(assignment))
                                 }
                                 .buttonStyle(.bordered)
-                                .disabled(updatingChoreID != nil)
+                                .disabled(updating)
                                 .accessibilityIdentifier("skip-next-\(chore.title.accessibilitySlug)")
                             }
                         }
-                        if !hasEligibleChildrenToday(chore) {
+                        if assignment != nil && open == nil && !hasEligibleChildrenToday(chore) {
                             Text("No eligible children today").font(.caption).foregroundStyle(.secondary)
                         }
                         Menu {
-                            Button("Edit") { editing = chore }.buttonStyle(.bordered)
-                            Button("Delete Chore", role: .destructive) { deleting = chore }.buttonStyle(.bordered)
+                            Button("Edit") {
+                                editing = store.managementRevision(for: chore.choreID)
+                            }.buttonStyle(.bordered)
+                            Button("Delete Chore", role: .destructive) {
+                                deleting = store.managementRevision(for: chore.choreID)
+                            }.buttonStyle(.bordered)
                         } label: {
                             Label("Manage Chore", systemImage: "ellipsis.circle")
                         }
@@ -182,6 +193,26 @@ private struct AsNeededConfigurationView: View {
             }
         }
         .themedListBackground()
+        .safeAreaInset(edge: .bottom) {
+            if let actionNotice {
+                HStack {
+                    Label(actionNotice, systemImage: "exclamationmark.triangle")
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("as-needed-action-notice")
+                    Spacer(minLength: 8)
+                    Button {
+                        self.actionNotice = nil
+                    } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Dismiss notice")
+                }
+                .padding(.leading).padding(.vertical, 8)
+                .background(.regularMaterial)
+            }
+        }
+        .choreSyncInset(in: store)
         .navigationTitle("As Needed")
         .sheet(isPresented: $addingChore) { ResponsibilityFormView(weekday: .monday, schedulingMode: .asNeeded) }
         .sheet(item: $editing) { chore in ResponsibilityFormView(weekday: chore.weekday, existing: chore) }
@@ -200,16 +231,9 @@ private struct AsNeededConfigurationView: View {
             get: { withdrawing != nil }, set: { if !$0 { withdrawing = nil } }
         ), titleVisibility: .visible) {
             Button("Withdraw Availability", role: .destructive) {
-                guard let occurrence = withdrawing, let occurrenceID = occurrence.occurrenceID else { return }
-                updatingChoreID = occurrence.choreID
-                Task {
-                    defer { updatingChoreID = nil; withdrawing = nil }
-                    do {
-                        try await store.withdrawAsNeededOccurrenceAfterRefreshing(
-                            choreID: occurrence.choreID, occurrenceID: occurrenceID
-                        )
-                    } catch { store.errorMessage = error.localizedDescription }
-                }
+                guard let occurrence = withdrawing else { return }
+                withdrawing = nil
+                run(.withdraw(occurrence))
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -227,7 +251,7 @@ private struct WeekdayConfigurationView: View {
 
     private var chores: [ChoreRevision] {
         Set(store.snapshot.revisions.map(\.choreID)).compactMap {
-            store.snapshot.configuration(choreID: $0, on: store.tomorrow)
+            store.managementRevision(for: $0)
         }.filter { $0.schedulingMode == .scheduled && $0.weekday == weekday && !$0.isArchived
             && !store.snapshot.isChoreDeleted($0.choreID, on: store.day) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -235,6 +259,7 @@ private struct WeekdayConfigurationView: View {
 
     var body: some View {
         List {
+            if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
             Section {
                 ForEach(chores) { chore in
                     VStack(alignment: .leading, spacing: 6) {
@@ -258,6 +283,7 @@ private struct WeekdayConfigurationView: View {
             }
         }
         .themedListBackground()
+        .choreSyncInset(in: store)
         .navigationTitle(weekday.title)
         .sheet(isPresented: $addingChore) { ResponsibilityFormView(weekday: weekday) }
         .sheet(item: $editing) { chore in ResponsibilityFormView(weekday: weekday, existing: chore) }

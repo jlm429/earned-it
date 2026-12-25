@@ -101,22 +101,32 @@ enum AllowanceService {
     }
 
     static func week(childID: UUID, containing date: Date, snapshot: HouseholdSnapshot, today: Date) -> AllowanceWeek {
+        let current = CivilDay(today, calendar: snapshot.household?.calendar ?? AppCalendar.current)
+        return week(childID: childID, containing: date, projection: ChoreProjection(snapshot: snapshot, today: current))
+    }
+
+    private static func week(childID: UUID, containing date: Date, projection: ChoreProjection) -> AllowanceWeek {
+        let snapshot = projection.snapshot
         let calendar = snapshot.household?.calendar ?? AppCalendar.current
         let start = CivilDay(AppCalendar.weekStart(containing: date, calendar: calendar), calendar: calendar)
-        let current = CivilDay(today, calendar: calendar)
+        let current = projection.today
         let items = (0..<7).flatMap { offset -> [WeeklyItem] in
             let day = start.adding(days: offset, calendar: calendar)
-            let chores = ChoreRules.dailyList(snapshot: snapshot, day: day, today: current)
+            let chores = ChoreRules.dailyList(day: day, projection: projection)
             if chores.contains(where: { $0.isExcused(childID) })
                 || snapshot.excuses.contains(where: {
                     $0.memberID == childID && $0.day == day && $0.isExcused
                 }) { return [] }
-            return chores
-                .filter { !$0.isNotNeeded && $0.requiredMemberIDs.contains(childID) }
-                .map {
-                    WeeklyItem(choreID: $0.choreID, occurrenceID: $0.occurrenceID, day: day,
-                               title: $0.configuration.title, state: $0.state(for: childID))
-                }
+            let required = chores.filter { !$0.isNotNeeded && $0.requiredMemberIDs.contains(childID) }
+            let links = required.filter { day > current || !$0.state(for: childID).isAccountedFor }
+            return required.map { chore in
+                let state = chore.state(for: childID)
+                let repeated = chore.assignmentNumber != nil && (day > current || !state.isAccountedFor)
+                    && links.contains { $0.choreID == chore.choreID && $0.occurrenceID != chore.occurrenceID }
+                return WeeklyItem(choreID: chore.choreID, occurrenceID: chore.occurrenceID, day: day,
+                                  title: repeated ? chore.displayTitle : chore.configuration.title,
+                                  state: state)
+            }
         }
         let revision = snapshot.allowances.filter { $0.memberID == childID && $0.effectiveWeek <= start }
             .enumerated().max {
@@ -137,8 +147,9 @@ enum AllowanceService {
     /// Bounded projections, not materialized summary records or broad journal deletion.
     static func history(childID: UUID, snapshot: HouseholdSnapshot, today: Date) -> [AllowanceWeek] {
         let calendar = snapshot.household?.calendar ?? AppCalendar.current
+        let projection = ChoreProjection(snapshot: snapshot, today: CivilDay(today, calendar: calendar))
         return weekStarts(snapshot: snapshot, today: today, limit: completedWeekLimit).map {
-            week(childID: childID, containing: $0.date(in: calendar), snapshot: snapshot, today: today)
+            week(childID: childID, containing: $0.date(in: calendar), projection: projection)
         }
     }
 

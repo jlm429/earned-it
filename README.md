@@ -27,17 +27,15 @@ Earned It keeps everyday responsibilities clear. Families can organize chores, l
 
 Parent and child homes stay on the bound person and do not expose Switch Profile. Store availability of the [next release](Configuration/Version.xcconfig) remains pending.
 
-Still planned:
-
-- As-needed chore history that shows who did a chore last.
-
 ## How families use it
 
 A parent creates the family, adds children, and sets up chores. After saving a child, choose **Connect Now** to open their invitation or **Add Device Later** to continue setup. Parents can also invite family members from Manage Family. Each person sees the profile and controls intended for them.
 
-Children check their list and mark chores complete. Parents manage the family name and assignments and follow the family's progress. Changes are saved on the device and synchronize when a connection is available.
+Children check their list and mark chores complete. Parents manage the family name and assignments and follow the family's progress. Chore changes are saved on the device and sync automatically. If iCloud storage is full, open Settings, tap your name, then choose iCloud to free up space. The family owner may also need to check their storage. Earned It retries automatically, or you can tap **Retry** when it appears.
 
 The refreshed Today screens highlight daily chores, weekly progress, streaks, and allowance eligibility. On iPad, daily work and weekly context appear side by side; accessibility text sizes use a single column. Parents can open a child's progress from Today or review each child in Manage Family.
+
+On Today, use **Family Chores** to see who is assigned or whose turn is next and tap **Assign** for as-needed work. **Outstanding Chores** shows up to three outstanding or missed items from the last seven days. Choose **Done** to record a completion on its original family date. Open **All Outstanding & Missed** for unfinished work or **History** to see who completed scheduled and as-needed chores. Both let you page back seven days at a time or jump to a date. **Manage Chores** opens the scheduled and as-needed lists and the same completion controls.
 
 The parent's **Weekly progress** card starts on the current week. Swipe horizontally or use **Previous week** and **Next week** to review weeks labeled with their date range. Choose **Current week** to return, or open a child's card for the selected week's details. The [weekly history rules](docs/shared-household-architecture.md#allowance-and-history) describe the history window and how dated results are derived.
 

@@ -62,13 +62,16 @@ enum SwapRules {
     }
 
     private static func source(_ request: SwapRequest, snapshot: HouseholdSnapshot) -> DailyChore? {
-        guard ChoreRules.rotationOwner(choreID: request.scope.choreID, on: request.scope.day, snapshot: snapshot)?.id == request.requesterID,
+        let projection = ChoreProjection(snapshot: snapshot, rotationDay: request.scope.day,
+                                         choreID: request.scope.choreID)
+        guard ChoreRules.rotationOwner(choreID: request.scope.choreID, on: request.scope.day,
+                                       projection: projection)?.id == request.requesterID,
               request.participants.allSatisfy({ snapshot.member($0)?.isActive(on: request.scope.day) == true }) else { return nil }
         let legacy = PuntRules.project(scope: PuntScope(choreID: request.scope.choreID,
             revisionID: request.scope.revisionID, day: request.scope.day, occurrenceID: nil),
             originalOwnerID: request.requesterID, snapshot: snapshot)
         guard legacy.pending == nil, legacy.accepted == nil else { return nil }
-        return ChoreRules.dailyList(snapshot: snapshot, day: request.scope.day, today: request.scope.day).first {
+        return ChoreRules.dailyList(day: request.scope.day, projection: projection).first {
             ChoreScope($0) == request.scope && !$0.isDeleted && !$0.isNotNeeded
                 && $0.isScheduledOccurrence && $0.turnOwnerID == request.requesterID
                 && $0.contributions.allSatisfy { !$0.state.isAccountedFor }
@@ -137,7 +140,7 @@ enum SwapRules {
     /// Acceptance reads only its preceding journal. Later offline facts cannot silently
     /// move an approval across an already completed turn or resurrect a released exchange.
     static func project(snapshot: HouseholdSnapshot, today: CivilDay) -> [ProjectedSwap] {
-        guard snapshot.replaysSwaps, snapshot.orderedFacts.contains(where: {
+        guard snapshot.swapPrefix == nil, snapshot.orderedFacts.contains(where: {
             if case .swapRequest = $0.body { return true }; return false
         }), let household = snapshot.household else { return [] }
         var result: [ProjectedSwap] = []
@@ -177,7 +180,7 @@ enum SwapRules {
             switch fact.body {
             case .swapRequest(let request):
                 defer { prefix.append(fact) }
-                let state = HouseholdSnapshot(facts: prefix, replaysSwaps: false)
+                let state = HouseholdSnapshot(facts: prefix, swapPrefix: result)
                 settle(request.scope.day, state)
                 guard fact.authorMemberID == request.requesterID, request.requesterID != request.recipientID,
                       request.participants.allSatisfy({ state.member($0)?.role == .child }),
@@ -190,7 +193,7 @@ enum SwapRules {
                 result.append(ProjectedSwap(id: fact.id, request: request))
             case .swapDecision(let decision):
                 defer { prefix.append(fact) }
-                let state = HouseholdSnapshot(facts: prefix, replaysSwaps: false)
+                let state = HouseholdSnapshot(facts: prefix, swapPrefix: result)
                 settle(decision.day, state)
                 guard let index = result.firstIndex(where: { $0.id == decision.requestFactID }),
                       result[index].status == .pending,
@@ -226,11 +229,11 @@ enum SwapRules {
                 if result.contains(where: { $0.isActive }) && affectsExchange(fact, swaps: result) {
                     // Reconcile structural changes as soon as they enter the journal, including
                     // future effective changes. Historical accepted source turns stay bound.
-                    settle(household.createdDay, HouseholdSnapshot(facts: prefix, replaysSwaps: false))
+                    settle(household.createdDay, HouseholdSnapshot(facts: prefix, swapPrefix: result))
                 }
             }
         }
-        settle(today, HouseholdSnapshot(facts: prefix, replaysSwaps: false))
+        settle(today, HouseholdSnapshot(facts: prefix, swapPrefix: result))
         // A correction changes credit without reopening a settled exchange or claiming
         // both turns are still complete. Later exchanges retain their original admission.
         for index in result.indices where result[index].status == .completed {
