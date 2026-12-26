@@ -605,54 +605,41 @@ struct HouseholdSnapshot: Equatable {
 
     func member(_ id: UUID) -> FamilyMember? { members.first { $0.id == id } }
 
-    func scheduledOccurrence(choreID: UUID, revisionID: UUID,
-                             on day: CivilDay, hasDone: Bool) -> ChoreOccurrenceDisposition? {
-        var active: (factID: UUID, value: ChoreOccurrenceDisposition)?
+    var scheduledDispositions: [PuntScope: (factID: UUID, value: ChoreOccurrenceDisposition)] {
+        var active: [PuntScope: (factID: UUID, value: ChoreOccurrenceDisposition)] = [:]
+        var deleted = Set<UUID>()
         let capabilityIndex = occurrenceCapabilityIndex
-        factsLoop: for (index, fact) in orderedFacts.enumerated() {
+        for (index, fact) in orderedFacts.enumerated() {
             switch fact.body {
-            case .choreDeletion(let deletion) where deletion.choreID == choreID:
-                break factsLoop
-            case .occurrenceAwareChoreDeletion(let deletion) where deletion.choreID == choreID:
-                break factsLoop
-            case .occurrence(let value) where value.choreID == choreID
-                && value.revisionID == revisionID && value.day == day
-                && value.state == .notNeeded:
-                active = (fact.id, value)
-            case .scheduledOccurrenceRestoration(let restoration) where restoration.choreID == choreID
-                && restoration.revisionID == revisionID && restoration.day == day
-                && restoration.dispositionFactID == active?.factID && index > capabilityIndex:
-                active = nil
+            case .choreDeletion(let deletion):
+                deleted.insert(deletion.choreID)
+            case .occurrenceAwareChoreDeletion(let deletion):
+                deleted.insert(deletion.choreID)
+            case .occurrence(let value) where value.state == .notNeeded && !deleted.contains(value.choreID):
+                let scope = PuntScope(choreID: value.choreID, revisionID: value.revisionID, day: value.day, occurrenceID: nil)
+                active[scope] = (fact.id, value)
+            case .scheduledOccurrenceRestoration(let restoration) where index > capabilityIndex
+                && !deleted.contains(restoration.choreID):
+                let scope = PuntScope(choreID: restoration.choreID, revisionID: restoration.revisionID,
+                                      day: restoration.day, occurrenceID: nil)
+                if active[scope]?.factID == restoration.dispositionFactID { active[scope] = nil }
             default:
                 continue
             }
         }
-        return hasDone ? nil : active?.value
+        return active
+    }
+
+    func scheduledOccurrence(choreID: UUID, revisionID: UUID,
+                             on day: CivilDay, hasDone: Bool) -> ChoreOccurrenceDisposition? {
+        let scope = PuntScope(choreID: choreID, revisionID: revisionID, day: day, occurrenceID: nil)
+        return hasDone ? nil : scheduledDispositions[scope]?.value
     }
 
     func scheduledNotNeededFactID(choreID: UUID, revisionID: UUID,
                                   on day: CivilDay) -> UUID? {
-        var activeID: UUID?
-        let capabilityIndex = occurrenceCapabilityIndex
-        factsLoop: for (index, fact) in orderedFacts.enumerated() {
-            switch fact.body {
-            case .choreDeletion(let deletion) where deletion.choreID == choreID:
-                break factsLoop
-            case .occurrenceAwareChoreDeletion(let deletion) where deletion.choreID == choreID:
-                break factsLoop
-            case .occurrence(let value) where value.choreID == choreID
-                && value.revisionID == revisionID && value.day == day
-                && value.state == .notNeeded:
-                activeID = fact.id
-            case .scheduledOccurrenceRestoration(let restoration) where restoration.choreID == choreID
-                && restoration.revisionID == revisionID && restoration.day == day
-                && restoration.dispositionFactID == activeID && index > capabilityIndex:
-                activeID = nil
-            default:
-                continue
-            }
-        }
-        return activeID
+        let scope = PuntScope(choreID: choreID, revisionID: revisionID, day: day, occurrenceID: nil)
+        return scheduledDispositions[scope]?.factID
     }
 
     func invitation(_ id: UUID) -> FamilyInvitation? { invitations.first { $0.id == id } }

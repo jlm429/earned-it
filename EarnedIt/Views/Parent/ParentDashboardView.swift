@@ -62,7 +62,6 @@ struct ParentDashboardView: View {
                     ParentWeeklyProgressView(parent: parent, today: today)
                         .id("weekly-progress")
                 }
-                SharedDailyList(actor: parent, date: today)
             }
             .padding(16)
             .frame(maxWidth: 1120)
