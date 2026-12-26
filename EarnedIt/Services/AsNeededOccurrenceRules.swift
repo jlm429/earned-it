@@ -44,6 +44,7 @@ struct AsNeededControlProjection: Equatable {
     var occurrences: [ProjectedAsNeededOccurrence] = []
     var turnAdvances: [AcceptedAsNeededTurnAdvance] = []
     var controlHeadID: UUID?
+    var controlledOccurrenceID: UUID?
 
     func completedCount(on day: CivilDay) -> Int {
         occurrences.filter { $0.day == day && $0.status == .completed && $0.isFullyComplete }.count
@@ -282,6 +283,7 @@ extension HouseholdSnapshot {
                 continue
             }
         }
+        result.controlledOccurrenceID = openIndex.map { result.occurrences[$0].id }
         return result
     }
 

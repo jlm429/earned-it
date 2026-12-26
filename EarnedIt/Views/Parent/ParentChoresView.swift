@@ -154,7 +154,6 @@ struct OutstandingChoresView: View {
             ForEach(expanded ? list.items[...] : list.preview) { item in
                 if !inList && item.id != list.items.first?.id { Divider() }
                 OutstandingChoreRow(item: item)
-                    .disabled(!ready)
             }
             if list.remainingCount > 0 {
                 Button {
@@ -196,12 +195,12 @@ struct OutstandingChoreRow: View {
             Text(item.anyOne ? "\(item.member.displayName) · Any one child" : item.member.displayName)
                 .font(.subheadline)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Image(systemName: item.overdue ? "clock.badge.exclamationmark" : "circle")
+                Image(systemName: item.excused ? "minus.circle" : item.overdue ? "clock.badge.exclamationmark" : "circle")
                     .accessibilityHidden(true)
                 Text("\(item.status) · \(date)")
             }
             .font(.caption.weight(.semibold))
-            .foregroundStyle(item.overdue ? AppTheme.danger : AppTheme.secondaryText)
+            .foregroundStyle(item.overdue && !item.excused ? AppTheme.danger : AppTheme.secondaryText)
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)

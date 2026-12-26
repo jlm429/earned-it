@@ -12,12 +12,14 @@ struct OutstandingChore: Identifiable {
 
     let chore: DailyChore
     let member: FamilyMember
+    var fromOpenAssignment = false
     var id: ID {
         ID(choreID: chore.choreID, occurrenceID: chore.occurrenceID, day: chore.day, memberID: member.id)
     }
     var missed: Bool { chore.state(for: member.id) == .missed }
     var overdue: Bool { chore.day < chore.today }
-    var status: String { overdue ? "Overdue" : missed ? "Missed" : "Outstanding" }
+    var excused: Bool { chore.isExcused(member.id) }
+    var status: String { excused ? "Excused" : overdue ? "Overdue" : missed ? "Missed" : "Outstanding" }
     var anyOne: Bool { chore.configuration.mode == .anyOne }
 }
 
@@ -39,6 +41,13 @@ extension AsNeededControlProjection {
 }
 
 extension DailyChore {
+    var openContributions: [OutstandingChore] {
+        guard asNeededStatus == .open, !deletionLocked, !isDeleted, day <= today else { return [] }
+        return eligibleMembers.filter { state(for: $0.id) != .done }.map {
+            OutstandingChore(chore: self, member: $0, fromOpenAssignment: true)
+        }
+    }
+
     var outstanding: [OutstandingChore] {
         guard isActiveOccurrence, !isDeleted, !deletionLocked, !isNotNeeded, !isFullyComplete, day <= today else { return [] }
         return remainingMembers.filter { !isExcused($0.id) }.map { OutstandingChore(chore: self, member: $0) }
@@ -96,6 +105,10 @@ struct OutstandingChoresQuery: Equatable {
         let revisions = snapshot.revisions.filter { !$0.isArchived && !snapshot.deletedChoreIDs.contains($0.choreID) }
         let scheduled = revisions.filter { $0.schedulingMode == .scheduled }
         let weekdays = Set(scheduled.map { $0.weekday.rawValue })
+        for id in Set(scheduled.filter { $0.mode == .alternating }.map(\.choreID)) {
+            if Task.isCancelled { return [] }
+            ChoreRules.prepareScheduledOwners(choreID: id, projection: projection)
+        }
         var dates = Set<CivilDay>()
         for id in Set(revisions.filter { $0.schedulingMode == .asNeeded }.map(\.choreID)) {
             if Task.isCancelled { return [] }
@@ -122,8 +135,8 @@ struct OutstandingChoresQuery: Equatable {
 }
 
 struct AsNeededGroups {
-    var open: [ChoreRevision] = []
-    var occurrences: [UUID: DailyChore] = [:]
+    var open: [DailyChore] = []
+    var unavailable: [ChoreRevision] = []
     var available: [ChoreRevision] = []
     var upcoming: [ChoreRevision] = []
 }
@@ -151,7 +164,8 @@ extension HouseholdStore {
         let date = item.chore.day.date(in: calendar)
         guard let current = dailyList(on: date).first(where: {
             $0.configuration.id == item.chore.configuration.id && $0.occurrenceID == item.chore.occurrenceID
-        }), current.outstanding.contains(where: { $0.id == item.id }) else {
+        }), (item.fromOpenAssignment ? current.openContributions : current.outstanding)
+            .contains(where: { $0.id == item.id }) else {
             throw HouseholdError.unavailableDay
         }
         try setCompletion(choreID: current.choreID, occurrenceID: current.occurrenceID,
@@ -172,7 +186,9 @@ extension HouseholdStore {
         let assignments = asNeededChoreIDs.compactMap { id -> AsNeededAssignment? in
             let accepted = projection.asNeeded(id)
             counts[id] = accepted.assignmentCount(from: start, through: today)
-            return assignment(for: id, projection: accepted)
+            guard let assignment = assignment(for: id, projection: accepted),
+                  assignment.open != nil || !assignment.members.isEmpty else { return nil }
+            return assignment
         }
         return assignments.sorted {
             let lhs = counts[$0.id, default: 0], rhs = counts[$1.id, default: 0]
@@ -202,20 +218,20 @@ extension HouseholdStore {
 
     func asNeededGroups(projection: ChoreProjection) -> AsNeededGroups {
         var groups = AsNeededGroups()
-        var openDays = Set<CivilDay>()
         for chore in managedAsNeededChores(projection: projection) {
-            if let open = projection.asNeeded(chore.choreID).openOccurrence {
-                groups.open.append(chore)
-                openDays.insert(open.day)
+            let accepted = projection.asNeeded(chore.choreID)
+            let openDays = Set(accepted.occurrences.filter { $0.status == .open }.map(\.day))
+            if !openDays.isEmpty {
+                for date in openDays.sorted() {
+                    guard let revision = snapshot.configuration(choreID: chore.choreID, on: date) else { continue }
+                    groups.open += projection.asNeededRows(revision: revision, on: date).filter { $0.asNeededStatus == .open }
+                }
             } else if chore.effectiveDay > day {
                 groups.upcoming.append(chore)
-            } else {
+            } else if assignment(for: chore.choreID, projection: accepted)?.members.isEmpty == false {
                 groups.available.append(chore)
-            }
-        }
-        for date in openDays {
-            for row in ChoreRules.dailyList(day: date, projection: projection) {
-                if let id = row.occurrenceID { groups.occurrences[id] = row }
+            } else {
+                groups.unavailable.append(chore)
             }
         }
         return groups
@@ -226,9 +242,10 @@ extension HouseholdStore {
     }
 
     private func assignmentRevision(for id: UUID, open: ProjectedAsNeededOccurrence?) -> ChoreRevision? {
-        guard let revision = snapshot.configuration(choreID: id, on: day),
-              !revision.isArchived, !snapshot.deletedChoreIDs.contains(id) else { return nil }
+        guard !snapshot.deletedChoreIDs.contains(id) else { return nil }
         if let open { return snapshot.revisions.first { $0.id == open.revisionID } }
+        guard let revision = snapshot.configuration(choreID: id, on: day),
+              !revision.isArchived else { return nil }
         return revision.schedulingMode == .asNeeded ? revision : nil
     }
 

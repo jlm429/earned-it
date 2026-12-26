@@ -94,14 +94,21 @@ struct AsNeededConfigurationView: View {
             if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
             Section("Open Assignments") {
                 if groups.open.isEmpty { Text("No open assignments.").foregroundStyle(.secondary) }
-                ForEach(groups.open) { chore in
-                    choreRow(chore, projection: projection, occurrences: groups.occurrences)
+                ForEach(groups.open) { occurrence in
+                    choreRow(occurrence.configuration, projection: projection, occurrence: occurrence)
                 }
             }
             Section("Available to Assign") {
                 if groups.available.isEmpty { Text("No chores available to assign.").foregroundStyle(.secondary) }
                 ForEach(groups.available) { chore in
                     choreRow(chore, projection: projection)
+                }
+            }
+            if !groups.unavailable.isEmpty {
+                Section("No Eligible Children Today") {
+                    ForEach(groups.unavailable) { chore in
+                        choreRow(chore, projection: projection)
+                    }
                 }
             }
             if !groups.upcoming.isEmpty {
@@ -169,12 +176,11 @@ struct AsNeededConfigurationView: View {
     }
 
     private func choreRow(_ chore: ChoreRevision, projection: ChoreProjection,
-                          occurrences: [UUID: DailyChore] = [:]) -> some View {
+                          occurrence: DailyChore? = nil) -> some View {
         let accepted = projection.asNeeded(chore.choreID)
-        let assignment = store.assignment(for: chore.choreID, projection: accepted)
         let completedCount = accepted.completedCount(on: store.day)
         return VStack(alignment: .leading, spacing: 8) {
-            Text(assignment?.displayTitle ?? chore.title).font(.headline)
+            Text(occurrence?.displayTitle ?? chore.title).font(.headline)
             Text(chore.mode.title).font(.subheadline).foregroundStyle(.secondary)
             if completedCount > 0 {
                 Label("Completed \(completedCount) \(completedCount == 1 ? "time" : "times") today",
@@ -182,16 +188,11 @@ struct AsNeededConfigurationView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.success)
             }
-            if let assignment {
-                if let open = assignment.open {
-                    if let occurrence = occurrences[open.id] {
-                        openControls(occurrence, assignment: assignment)
-                    } else {
-                        Text(assignment.label).font(.subheadline)
-                    }
-                } else {
-                    availableControls(assignment)
-                }
+            if let occurrence {
+                openControls(occurrence, canWithdraw: accepted.controlledOccurrenceID == occurrence.id)
+            } else if let assignment = store.assignment(for: chore.choreID, projection: accepted),
+                      !assignment.members.isEmpty {
+                availableControls(assignment)
             }
             Menu {
                 Button("Edit") { editing = store.managementRevision(for: chore.choreID) }
@@ -204,11 +205,13 @@ struct AsNeededConfigurationView: View {
         .padding(.vertical, 4)
     }
 
-    private func openControls(_ occurrence: DailyChore, assignment: AsNeededAssignment) -> some View {
-        let items = occurrence.outstanding
+    private func openControls(_ occurrence: DailyChore, canWithdraw: Bool) -> some View {
+        let items = occurrence.openContributions
         return Group {
             if items.isEmpty {
-                Text(assignment.label).font(.subheadline)
+                Text(occurrence.eligibleMembers.isEmpty ? "No eligible children"
+                     : occurrence.eligibleMembers.map(\.displayName).formatted(.list(type: .and)))
+                    .font(.subheadline)
                 Text(AppCalendar.displayDay(occurrence.day, calendar: store.calendar))
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -219,7 +222,7 @@ struct AsNeededConfigurationView: View {
                 withdrawing = occurrence
             }
             .buttonStyle(.bordered).controlSize(.large)
-            .disabled(!occurrence.completedMembers.isEmpty || updating)
+            .disabled(!canWithdraw || !occurrence.completedMembers.isEmpty || updating)
             .accessibilityLabel(occurrence.assignmentNumber == nil
                 ? "Withdraw Availability" : "Withdraw Availability, \(occurrence.displayTitle)")
             .accessibilityIdentifier("withdraw-availability-\(occurrence.configuration.title.accessibilitySlug)")

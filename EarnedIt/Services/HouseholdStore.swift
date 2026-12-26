@@ -1106,8 +1106,8 @@ final class HouseholdStore {
         try requireParent()
         let projection = snapshot.asNeededProjection(choreID: choreID, through: day)
         guard let parent = selectedMember,
-              let open = projection.openOccurrence,
-              open.id == occurrenceID,
+              projection.controlledOccurrenceID == occurrenceID,
+              let open = projection.occurrences.first(where: { $0.id == occurrenceID && $0.status == .open }),
               !open.contributions.values.contains(where: { $0.state == .done }),
               let head = projection.controlHeadID else { throw HouseholdError.unavailableDay }
         try appendOccurrenceAware(.asNeededOccurrenceResolution(AsNeededOccurrenceResolution(
