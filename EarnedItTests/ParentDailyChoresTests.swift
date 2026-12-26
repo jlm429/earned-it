@@ -2,7 +2,111 @@ import XCTest
 @testable import EarnedIt
 
 @MainActor
+extension HouseholdStore {
+    var outstandingPreview: [OutstandingChore] {
+        Array(outstandingQuery?.result().preview ?? [])
+    }
+}
+
+@MainActor
 final class ParentDailyChoresTests: XCTestCase {
+    func testQuickListRanksDistinctAssignmentsAcrossThirtyHouseholdDates() throws {
+        let family = try TestFamily()
+        let store = family.store
+        func add(_ title: String) throws -> UUID {
+            try store.saveChore(weekday: .monday, title: title, mode: .particular,
+                                memberIDs: [family.hanna.id], schedulingMode: .asNeeded)
+        }
+        func assignAndComplete(_ id: UUID) throws {
+            try store.activateAsNeededChore(choreID: id)
+            try store.setCompletion(choreID: id, memberID: family.hanna.id, date: store.today, state: .done)
+        }
+        let oldest = try add("Zippers")
+        let recent = try add("Laundry")
+        let today = try add("Plants")
+        let ties = try [add("Bins"), add("Bins")].sorted { $0.uuidString < $1.uuidString }
+        XCTAssertEqual(store.familyChores.map(\.id), ties + [recent, today, oldest])
+        try assignAndComplete(oldest)
+        try assignAndComplete(oldest)
+        family.move(to: "2026-09-08T04:01:00Z")
+        try assignAndComplete(recent)
+        // Still October 7 in New York. September 8 is included, September 7 has aged out.
+        family.move(to: "2026-10-08T03:59:00Z")
+        try assignAndComplete(today)
+        try store.activateAsNeededChore(choreID: today)
+        XCTAssertEqual(store.familyChores.prefix(3).map(\.id), [today, recent, ties[0]])
+        XCTAssertEqual(store.familyChores.last?.id, oldest)
+        family.move(to: "2026-10-08T04:01:00Z")
+        XCTAssertEqual(store.familyChores.map(\.id), [today] + ties + [recent, oldest])
+    }
+
+    func testQuickListCountsAnAssignmentOnceAfterWithdrawalAndIgnoresSkips() throws {
+        let family = try TestFamily()
+        let store = family.store
+        let bins = try store.saveChore(weekday: .monday, title: "Bins", mode: .all,
+                                       memberIDs: [], schedulingMode: .asNeeded)
+        let yard = try store.saveChore(weekday: .monday, title: "Yard", mode: .alternating,
+            memberIDs: [family.hanna.id, family.alek.id], schedulingMode: .asNeeded,
+            firstAlternatingMemberID: family.hanna.id)
+        try store.skipNextAlternatingChild(choreID: yard)
+        XCTAssertEqual(store.familyChores.map(\.id), [bins, yard])
+        try store.activateAsNeededChore(choreID: yard)
+        let open = try XCTUnwrap(store.assignment(for: yard)?.open)
+        try store.withdrawAsNeededOccurrence(choreID: yard, occurrenceID: open.id)
+        XCTAssertEqual(store.familyChores.map(\.id), [yard, bins])
+        XCTAssertEqual(store.familyChores.first?.members.map(\.id), [family.alek.id])
+        try store.activateAsNeededChore(choreID: bins)
+        XCTAssertEqual(store.familyChores.map(\.id), [bins, yard])
+    }
+
+    func testQuickListCountsAcceptedOpenOnceDespiteStalePeerAndPartialCompletion() throws {
+        let family = try TestFamily()
+        let store = family.store
+        let bins = try store.saveChore(weekday: .monday, title: "Bins", mode: .all,
+                                       memberIDs: [], schedulingMode: .asNeeded)
+        let yard = try store.saveChore(weekday: .monday, title: "Yard", mode: .all,
+                                       memberIDs: [], schedulingMode: .asNeeded)
+        try store.activateAsNeededChore(choreID: bins)
+        try store.activateAsNeededChore(choreID: yard)
+        let fact = try XCTUnwrap(store.snapshot.orderedFacts.last)
+        guard case .asNeededOccurrence(let open) = fact.body else { return XCTFail("Missing assignment") }
+        let peer = HouseholdFact(id: UUID(), householdID: fact.householdID, sequence: fact.sequence + 1,
+            authorDeviceID: UUID(), authorMemberID: family.parent.id, body: .asNeededOccurrence(AsNeededOccurrence(
+                id: UUID(), choreID: yard, revisionID: open.revisionID, day: open.day,
+                eligibleMemberIDs: open.eligibleMemberIDs, requiredMemberIDs: open.requiredMemberIDs,
+                assignedMemberID: nil, expectedControlHeadID: nil, recordedByMemberID: family.parent.id)))
+        try family.repository.commit(facts: [peer], uploaded: true)
+        let merged = try HouseholdStore(repository: family.repository, clock: { family.clock.now }, automaticSync: false)
+        try merged.setCompletion(choreID: yard, memberID: family.hanna.id, date: merged.today, state: .done)
+        XCTAssertEqual(merged.familyChores.map(\.id), [bins, yard])
+        var accepted = merged.snapshot.asNeededProjection(choreID: yard, through: merged.day)
+        XCTAssertEqual(accepted.openOccurrence?.id, open.id)
+        accepted.occurrences.append(try XCTUnwrap(accepted.openOccurrence))
+        XCTAssertEqual(accepted.assignmentCount(from: merged.day, through: merged.day), 1)
+        try merged.setCompletion(choreID: yard, memberID: family.alek.id, date: merged.today, state: .done)
+        let groups = merged.asNeededGroups(projection: ChoreProjection(snapshot: merged.snapshot, today: merged.day))
+        XCTAssertEqual(groups.open.map(\.choreID), [bins])
+        XCTAssertEqual(groups.available.map(\.choreID), [yard])
+        XCTAssertEqual(merged.familyChores.map(\.id), [bins, yard])
+    }
+
+    func testOutstandingAcrossWeeksRefillsAfterCompletionAndExcludesStaleRows() async throws {
+        let family = try TestFamily()
+        let store = family.store
+        _ = try family.chore(.particular, ids: [family.hanna.id])
+        family.move(to: "2026-10-05T16:00:00Z")
+        let query = try XCTUnwrap(store.outstandingQuery)
+        let items = await query.load().items
+        XCTAssertEqual(items.map(\.chore.day.rawValue),
+                       ["2026-09-07", "2026-09-14", "2026-09-21", "2026-09-28", "2026-10-05"])
+        XCTAssertEqual(items.map(\.status), ["Overdue", "Overdue", "Overdue", "Overdue", "Outstanding"])
+        let first = try XCTUnwrap(items.first)
+        try store.completeOutstanding(first)
+        XCTAssertThrowsError(try store.completeOutstanding(first))
+        XCTAssertEqual(store.outstandingPreview.map(\.id), items.dropFirst().prefix(3).map(\.id))
+        XCTAssertEqual(store.outstandingQuery?.result().items.count, 4)
+    }
+
     func testOlderLosingOpenDoesNotReappearInHistoryOrAllowance() throws {
         let family = try TestFamily()
         let store = family.store
@@ -284,6 +388,10 @@ final class ParentDailyChoresTests: XCTestCase {
                 .map(\.title)
         }
         XCTAssertEqual(titles(), ["Bins", "Plants"])
+        let groups = store.asNeededGroups(projection: ChoreProjection(snapshot: store.snapshot, today: store.day))
+        XCTAssertEqual(groups.open.map(\.choreID), [id])
+        XCTAssertTrue(groups.available.isEmpty)
+        XCTAssertEqual(groups.upcoming.map(\.choreID), [scheduled])
         XCTAssertEqual(store.managementRevision(for: id)?.title, "Laundry")
         XCTAssertEqual(store.managementRevision(for: scheduled)?.title, "Plants")
         XCTAssertNil(store.assignment(for: scheduled))
@@ -307,7 +415,9 @@ final class ParentDailyChoresTests: XCTestCase {
             memberIDs: [family.hanna.id, family.alek.id], firstAlternatingMemberID: family.hanna.id)
         let monday = store.today
         family.move(to: "2026-09-15T03:30:00Z")
-        let current = try XCTUnwrap(store.outstandingPreview.first)
+        let preview = store.outstandingPreview
+        XCTAssertEqual(preview.map(\.chore.day.rawValue), ["2026-09-07", "2026-09-14"])
+        let current = try XCTUnwrap(preview.last)
         XCTAssertEqual(current.chore.day.rawValue, "2026-09-14")
         XCTAssertEqual(current.member.id, family.alek.id)
         XCTAssertFalse(current.missed)

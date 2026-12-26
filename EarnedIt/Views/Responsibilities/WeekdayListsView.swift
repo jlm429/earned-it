@@ -11,13 +11,7 @@ struct WeekdayListsView: View {
                 NavigationLink("As Needed Chores") { AsNeededConfigurationView() }
                     .accessibilityIdentifier("as-needed-chores")
             }
-            Section("Outstanding Chores") {
-                ForEach(store.outstandingPreview) { item in
-                    OutstandingChoreRow(item: item).padding(.vertical, 4)
-                }
-                NavigationLink("All Outstanding & Missed") { ChoreHistoryView(outstandingOnly: true) }
-                    .accessibilityIdentifier("all-outstanding")
-            }
+            OutstandingChoresView(inList: true)
             Section {
                 ForEach(store.household?.weekdayLists ?? []) { list in
                     NavigationLink { WeekdayConfigurationView(weekday: list.weekday) } label: {
@@ -93,100 +87,32 @@ struct AsNeededConfigurationView: View {
         }
     }
 
-    private func hasEligibleChildrenToday(_ chore: ChoreRevision) -> Bool {
-        !ChoreRules.eligibleMembers(for: chore, on: store.day, snapshot: store.snapshot).isEmpty
-    }
-
     var body: some View {
         let projection = ChoreProjection(snapshot: store.snapshot, today: store.day)
-        let chores = store.managedAsNeededChores(projection: projection)
+        let groups = store.asNeededGroups(projection: projection)
         List {
             if ChoreSyncStatus.isInline(in: store) { ChoreSyncStatus() }
-            Section {
-                ForEach(chores) { chore in
-                    VStack(alignment: .leading, spacing: 8) {
-                        let accepted = projection.asNeeded(chore.choreID)
-                        let assignment = store.assignment(for: chore.choreID, projection: accepted)
-                        let open = accepted.openOccurrence.flatMap { occurrence in
-                            ChoreRules.dailyList(day: occurrence.day, projection: projection).first {
-                                $0.occurrenceID == occurrence.id
-                            }
-                        }
-                        Text(open?.displayTitle ?? chore.title).font(.headline)
-                        Text(chore.mode.title).font(.subheadline).foregroundStyle(.secondary)
-                        if chore.effectiveDay > store.day {
-                            Text("Starts tomorrow").font(.caption).foregroundStyle(.secondary)
-                        }
-                        let completedCount = accepted.completedCount(on: store.day)
-                        if completedCount > 0 {
-                            Label("Completed \(completedCount) \(completedCount == 1 ? "time" : "times") today",
-                                  systemImage: "checkmark.circle.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.green)
-                        }
-                        if let occurrence = open {
-                            let owner = occurrence.turnOwner?.displayName
-                            let openDay = AppCalendar.displayDay(occurrence.day, calendar: store.calendar)
-                            let availability = occurrence.day == store.day ? "Available Now"
-                                : "Available since \(openDay)"
-                            Label("\(availability)\(owner.map { " for \($0)" } ?? "")",
-                                  systemImage: "circle.dotted")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.blue)
-                            ForEach(occurrence.outstanding) { item in
-                                OutstandingChoreRow(item: item)
-                            }
-                            Button("Withdraw Availability", systemImage: "xmark.circle") {
-                                withdrawing = occurrence
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(!occurrence.completedMembers.isEmpty || updating)
-                            .accessibilityLabel(occurrence.assignmentNumber == nil
-                                ? "Withdraw Availability" : "Withdraw Availability, \(occurrence.displayTitle)")
-                            .accessibilityIdentifier("withdraw-availability-\(chore.title.accessibilitySlug)")
-                            if !occurrence.completedMembers.isEmpty {
-                                Text("Correct completed contributions before withdrawing.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        } else if let assignment, assignment.open == nil {
-                            if chore.mode == .alternating, let next = assignment.members.first {
-                                Label("Whose Turn: \(next.displayName)", systemImage: "person.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .accessibilityIdentifier("next-turn-\(chore.title.accessibilitySlug)")
-                            }
-                            AssignChoreButton(assignment: assignment,
-                                title: completedCount > 0 ? "Make Available Again" : "Make Available")
-                                .disabled(updating)
-                            if chore.mode == .alternating,
-                               let next = assignment.members.first,
-                               Set(ChoreRules.eligibleMembers(for: chore, on: store.day,
-                                                             snapshot: store.snapshot).map(\.id)).count > 1 {
-                                Button("Skip \(next.displayName)", systemImage: "arrow.right.circle") {
-                                    run(.skip(assignment))
-                                }
-                                .buttonStyle(.bordered)
-                                .disabled(updating)
-                                .accessibilityIdentifier("skip-next-\(chore.title.accessibilitySlug)")
-                            }
-                        }
-                        if assignment != nil && open == nil && !hasEligibleChildrenToday(chore) {
-                            Text("No eligible children today").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Menu {
-                            Button("Edit") {
-                                editing = store.managementRevision(for: chore.choreID)
-                            }.buttonStyle(.bordered)
-                            Button("Delete Chore", role: .destructive) {
-                                deleting = store.managementRevision(for: chore.choreID)
-                            }.buttonStyle(.bordered)
-                        } label: {
-                            Label("Manage Chore", systemImage: "ellipsis.circle")
-                        }
-                    }
-                    .padding(.vertical, 4)
+            Section("Open Assignments") {
+                if groups.open.isEmpty { Text("No open assignments.").foregroundStyle(.secondary) }
+                ForEach(groups.open) { chore in
+                    choreRow(chore, projection: projection, occurrences: groups.occurrences)
                 }
-                if chores.isEmpty { Text("No as-needed chores yet.").foregroundStyle(.secondary) }
-                Button("Add As Needed Chore", systemImage: "plus") { addingChore = true }
+            }
+            Section("Available to Assign") {
+                if groups.available.isEmpty { Text("No chores available to assign.").foregroundStyle(.secondary) }
+                ForEach(groups.available) { chore in
+                    choreRow(chore, projection: projection)
+                }
+            }
+            if !groups.upcoming.isEmpty {
+                Section("Starts Tomorrow") {
+                    ForEach(groups.upcoming) { chore in
+                        choreRow(chore, projection: projection)
+                    }
+                }
+            }
+            Section {
+                Button("Add Chore", systemImage: "plus") { addingChore = true }
                     .accessibilityIdentifier("add-as-needed-chore")
             } footer: {
                 Text("Each availability is kept separately. Completion advances an alternating turn, withdrawal keeps it, and Skip uses one turn without credit.")
@@ -213,7 +139,8 @@ struct AsNeededConfigurationView: View {
             }
         }
         .choreSyncInset(in: store)
-        .navigationTitle("As Needed")
+        .navigationTitle("All As Needed Chores")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $addingChore) { ResponsibilityFormView(weekday: .monday, schedulingMode: .asNeeded) }
         .sheet(item: $editing) { chore in ResponsibilityFormView(weekday: chore.weekday, existing: chore) }
         .alert(deleting.map { "Delete \"\($0.title)\"?" } ?? "Delete Chore?", isPresented: Binding(
@@ -238,6 +165,88 @@ struct AsNeededConfigurationView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This records no completion and keeps the current alternating turn.")
+        }
+    }
+
+    private func choreRow(_ chore: ChoreRevision, projection: ChoreProjection,
+                          occurrences: [UUID: DailyChore] = [:]) -> some View {
+        let accepted = projection.asNeeded(chore.choreID)
+        let assignment = store.assignment(for: chore.choreID, projection: accepted)
+        let completedCount = accepted.completedCount(on: store.day)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(assignment?.displayTitle ?? chore.title).font(.headline)
+            Text(chore.mode.title).font(.subheadline).foregroundStyle(.secondary)
+            if completedCount > 0 {
+                Label("Completed \(completedCount) \(completedCount == 1 ? "time" : "times") today",
+                      systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.success)
+            }
+            if let assignment {
+                if let open = assignment.open {
+                    if let occurrence = occurrences[open.id] {
+                        openControls(occurrence, assignment: assignment)
+                    } else {
+                        Text(assignment.label).font(.subheadline)
+                    }
+                } else {
+                    availableControls(assignment)
+                }
+            }
+            Menu {
+                Button("Edit") { editing = store.managementRevision(for: chore.choreID) }
+                Button("Delete Chore", role: .destructive) { deleting = store.managementRevision(for: chore.choreID) }
+            } label: {
+                Label("Manage Chore", systemImage: "ellipsis.circle").frame(minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func openControls(_ occurrence: DailyChore, assignment: AsNeededAssignment) -> some View {
+        let items = occurrence.outstanding
+        return Group {
+            if items.isEmpty {
+                Text(assignment.label).font(.subheadline)
+                Text(AppCalendar.displayDay(occurrence.day, calendar: store.calendar))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(items) { item in
+                OutstandingChoreRow(item: item, showsTitle: false)
+            }
+            Button("Withdraw Availability", systemImage: "xmark.circle") {
+                withdrawing = occurrence
+            }
+            .buttonStyle(.bordered).controlSize(.large)
+            .disabled(!occurrence.completedMembers.isEmpty || updating)
+            .accessibilityLabel(occurrence.assignmentNumber == nil
+                ? "Withdraw Availability" : "Withdraw Availability, \(occurrence.displayTitle)")
+            .accessibilityIdentifier("withdraw-availability-\(occurrence.configuration.title.accessibilitySlug)")
+            if !occurrence.completedMembers.isEmpty {
+                Text("Correct completed contributions before withdrawing.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func availableControls(_ assignment: AsNeededAssignment) -> some View {
+        let chore = assignment.revision
+        return Group {
+            Label(assignment.label, systemImage: "person.fill")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityIdentifier("next-turn-\(chore.title.accessibilitySlug)")
+            AssignChoreButton(assignment: assignment, title: "Assign")
+                .disabled(updating)
+            if chore.mode == .alternating, let next = assignment.members.first,
+               ChoreRules.eligibleMembers(for: chore, on: store.day, snapshot: store.snapshot).count > 1 {
+                Button("Skip \(next.displayName)", systemImage: "arrow.right.circle") {
+                    run(.skip(assignment))
+                }
+                .buttonStyle(.bordered).controlSize(.large)
+                .disabled(updating)
+                .accessibilityIdentifier("skip-next-\(chore.title.accessibilitySlug)")
+            }
         }
     }
 }

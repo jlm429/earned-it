@@ -16,7 +16,8 @@ struct OutstandingChore: Identifiable {
         ID(choreID: chore.choreID, occurrenceID: chore.occurrenceID, day: chore.day, memberID: member.id)
     }
     var missed: Bool { chore.state(for: member.id) == .missed }
-    var status: String { missed ? "Missed" : "Outstanding" }
+    var overdue: Bool { chore.day < chore.today }
+    var status: String { overdue ? "Overdue" : missed ? "Missed" : "Outstanding" }
     var anyOne: Bool { chore.configuration.mode == .anyOne }
 }
 
@@ -28,6 +29,10 @@ extension ChoreRevision {
 }
 
 extension AsNeededControlProjection {
+    func assignmentCount(from start: CivilDay, through end: CivilDay) -> Int {
+        Set(occurrences.lazy.filter { start <= $0.day && $0.day <= end }.map(\.id)).count
+    }
+
     func assignments(on day: CivilDay, revisionID: UUID) -> [ProjectedAsNeededOccurrence] {
         occurrences.filter { $0.day == day && $0.revisionID == revisionID && $0.status != .withdrawn }
     }
@@ -59,8 +64,68 @@ struct AsNeededAssignment: Identifiable {
         if members.isEmpty { return "No eligible children today" }
         if open != nil { return "Assigned to \(names)" }
         if revision.mode == .alternating { return "Next turn: \(names)" }
-        return revision.mode == .anyOne ? "Any one of \(names)" : names
+        return revision.mode == .anyOne ? "Any one of \(names)" : "Next up: \(names)"
     }
+}
+
+struct OutstandingChoreList {
+    let items: [OutstandingChore]
+
+    var preview: ArraySlice<OutstandingChore> { items.prefix(3) }
+    var remainingCount: Int { items.count - preview.count }
+}
+
+/// One snapshot and projection for the count and every visible row, including prior weeks.
+struct OutstandingChoresQuery: Equatable {
+    let snapshot: HouseholdSnapshot
+    let today: CivilDay
+
+    @concurrent
+    func load() async -> OutstandingChoreList {
+        result()
+    }
+
+    func result() -> OutstandingChoreList {
+        OutstandingChoreList(items: items())
+    }
+
+    private func items() -> [OutstandingChore] {
+        guard let household = snapshot.household else { return [] }
+        let projection = ChoreProjection(snapshot: snapshot, today: today)
+        let calendar = household.calendar
+        let revisions = snapshot.revisions.filter { !$0.isArchived && !snapshot.deletedChoreIDs.contains($0.choreID) }
+        let scheduled = revisions.filter { $0.schedulingMode == .scheduled }
+        let weekdays = Set(scheduled.map { $0.weekday.rawValue })
+        var dates = Set<CivilDay>()
+        for id in Set(revisions.filter { $0.schedulingMode == .asNeeded }.map(\.choreID)) {
+            if Task.isCancelled { return [] }
+            dates.formUnion(projection.asNeeded(id).occurrences.map(\.day))
+        }
+        // Weekdays only narrow the candidate dates. Daily rules still resolve all revisions and turns.
+        if let first = scheduled.map(\.effectiveDay).min() {
+            var date = max(first, household.createdDay)
+            while date <= today {
+                if Task.isCancelled { return [] }
+                if weekdays.contains(calendar.component(.weekday, from: date.date(in: calendar))) {
+                    dates.insert(date)
+                }
+                date = date.adding(days: 1, calendar: calendar)
+            }
+        }
+        var result: [OutstandingChore] = []
+        for date in dates.sorted() where date >= household.createdDay && date <= today {
+            if Task.isCancelled { return [] }
+            result += ChoreRules.dailyList(day: date, projection: projection).flatMap(\.outstanding)
+        }
+        return result
+    }
+}
+
+struct AsNeededGroups {
+    var open: [ChoreRevision] = []
+    var occurrences: [UUID: DailyChore] = [:]
+    var available: [ChoreRevision] = []
+    var upcoming: [ChoreRevision] = []
 }
 
 @MainActor
@@ -76,13 +141,9 @@ extension HouseholdStore {
         }
     }
 
-    var outstandingPreview: [OutstandingChore] {
-        let recent = choreDays(ending: day).flatMap(\.outstanding)
-        var preview = Array(recent.prefix(3))
-        if !preview.contains(where: \.missed), let missed = recent.first(where: \.missed) {
-            preview[preview.count - 1] = missed
-        }
-        return preview
+    var outstandingQuery: OutstandingChoresQuery? {
+        guard selectedMember?.role == .parent else { return nil }
+        return OutstandingChoresQuery(snapshot: snapshot, today: day)
     }
 
     func completeOutstanding(_ item: OutstandingChore) throws {
@@ -104,10 +165,25 @@ extension HouseholdStore {
 
     var familyChores: [AsNeededAssignment] {
         guard selectedMember?.role == .parent else { return [] }
-        return asNeededChoreIDs.compactMap { assignment(for: $0) }.sorted {
-            let order = $0.revision.title.localizedStandardCompare($1.revision.title)
-            return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
+        let today = day
+        let start = today.adding(days: -29, calendar: calendar)
+        let projection = ChoreProjection(snapshot: snapshot, today: today)
+        var counts: [UUID: Int] = [:]
+        let assignments = asNeededChoreIDs.compactMap { id -> AsNeededAssignment? in
+            let accepted = projection.asNeeded(id)
+            counts[id] = accepted.assignmentCount(from: start, through: today)
+            return assignment(for: id, projection: accepted)
         }
+        return assignments.sorted {
+            let lhs = counts[$0.id, default: 0], rhs = counts[$1.id, default: 0]
+            if lhs != rhs { return lhs > rhs }
+            return Self.precedes($0.revision, $1.revision)
+        }
+    }
+
+    private static func precedes(_ lhs: ChoreRevision, _ rhs: ChoreRevision) -> Bool {
+        let order = lhs.title.localizedStandardCompare(rhs.title)
+        return order == .orderedSame ? lhs.choreID.uuidString < rhs.choreID.uuidString : order == .orderedAscending
     }
 
     func managementRevision(for choreID: UUID) -> ChoreRevision? {
@@ -121,7 +197,28 @@ extension HouseholdStore {
                   upcoming.effectiveDay == tomorrow, upcoming.schedulingMode == .asNeeded,
                   !upcoming.isArchived else { return nil }
             return upcoming
-        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }.sorted(by: Self.precedes)
+    }
+
+    func asNeededGroups(projection: ChoreProjection) -> AsNeededGroups {
+        var groups = AsNeededGroups()
+        var openDays = Set<CivilDay>()
+        for chore in managedAsNeededChores(projection: projection) {
+            if let open = projection.asNeeded(chore.choreID).openOccurrence {
+                groups.open.append(chore)
+                openDays.insert(open.day)
+            } else if chore.effectiveDay > day {
+                groups.upcoming.append(chore)
+            } else {
+                groups.available.append(chore)
+            }
+        }
+        for date in openDays {
+            for row in ChoreRules.dailyList(day: date, projection: projection) {
+                if let id = row.occurrenceID { groups.occurrences[id] = row }
+            }
+        }
+        return groups
     }
 
     func assignment(for id: UUID) -> AsNeededAssignment? {

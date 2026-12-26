@@ -3,6 +3,8 @@ import SwiftUI
 struct FamilyChoresView: View {
     @Environment(HouseholdStore.self) private var store
 
+    @State private var addingChore = false
+
     var body: some View {
         let chores = store.familyChores
         VStack(alignment: .leading, spacing: 10) {
@@ -26,13 +28,22 @@ struct FamilyChoresView: View {
                     NavigationLink {
                         AsNeededConfigurationView()
                     } label: {
-                        Label(chores.isEmpty ? "Set Up As Needed Chores" : "All As Needed Chores",
-                              systemImage: "list.bullet")
+                        Label("All As Needed Chores", systemImage: "list.bullet")
                             .frame(minHeight: 44)
                     }
                     .accessibilityIdentifier("home-as-needed")
+                    Divider()
+                    Button {
+                        addingChore = true
+                    } label: {
+                        Label("Add Chore", systemImage: "plus").frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("home-add-chore")
                 }
             }
+        }
+        .sheet(isPresented: $addingChore) {
+            ResponsibilityFormView(weekday: .monday, schedulingMode: .asNeeded)
         }
     }
 
@@ -93,28 +104,67 @@ struct AssignChoreButton: View {
 struct OutstandingChoresView: View {
     @Environment(HouseholdStore.self) private var store
 
+    var inList = false
+    @State private var expanded = false
+    @State private var loaded: OutstandingChoresQuery?
+    @State private var list = OutstandingChoreList(items: [])
+
     var body: some View {
-        let items = store.outstandingPreview
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeading(title: "Outstanding Chores", systemImage: "checklist")
-            SectionCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    if items.isEmpty {
-                        Label("All caught up for the last seven days.", systemImage: "checkmark.circle")
-                            .foregroundStyle(AppTheme.success)
-                    }
-                    ForEach(items) { item in
-                        OutstandingChoreRow(item: item)
-                        Divider()
-                    }
-                    NavigationLink {
-                        ChoreHistoryView(outstandingOnly: true)
-                    } label: {
-                        Label("All Outstanding & Missed", systemImage: "clock.arrow.circlepath")
-                            .frame(minHeight: 44)
-                    }
-                    .accessibilityIdentifier("all-outstanding")
+        let query = store.outstandingQuery
+        let ready = loaded != nil && loaded == query
+        let loading = loaded == nil || loaded?.snapshot.household?.id != query?.snapshot.household?.id
+        let title = !loading ? "Outstanding Chores (\(list.items.count))" : "Outstanding Chores"
+        Group {
+            if inList {
+                Section(title) {
+                    content(loading: loading, ready: ready)
+                    NavigationLink("All Outstanding & Missed") { ChoreHistoryView(outstandingOnly: true) }
+                        .accessibilityIdentifier("all-outstanding")
                 }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeading(title: title, systemImage: "checklist")
+                        .accessibilityIdentifier("outstanding-heading")
+                    SectionCard {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            content(loading: loading, ready: ready)
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: query) {
+            guard let query, query != loaded else { return }
+            let updated = await query.load()
+            guard !Task.isCancelled else { return }
+            list = updated
+            loaded = query
+        }
+    }
+
+    @ViewBuilder
+    private func content(loading: Bool, ready: Bool) -> some View {
+        if loading || (!ready && list.items.isEmpty) {
+            ProgressView("Loading chores")
+        } else if list.items.isEmpty {
+            Label("All caught up.", systemImage: "checkmark.circle")
+                .foregroundStyle(AppTheme.success)
+                .accessibilityIdentifier("outstanding-empty")
+        } else {
+            ForEach(expanded ? list.items[...] : list.preview) { item in
+                if !inList && item.id != list.items.first?.id { Divider() }
+                OutstandingChoreRow(item: item)
+                    .disabled(!ready)
+            }
+            if list.remainingCount > 0 {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Label(expanded ? "Show Less" : "Show \(list.remainingCount) More",
+                          systemImage: expanded ? "chevron.up" : "chevron.down")
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("toggle-outstanding")
             }
         }
     }
@@ -123,6 +173,7 @@ struct OutstandingChoresView: View {
 struct OutstandingChoreRow: View {
     @Environment(HouseholdStore.self) private var store
     let item: OutstandingChore
+    var showsTitle = true
 
     private var date: String {
         item.chore.day == store.day ? "Today" : AppCalendar.displayDay(item.chore.day, calendar: store.calendar)
@@ -141,16 +192,16 @@ struct OutstandingChoreRow: View {
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(item.chore.displayTitle).font(.headline)
+            if showsTitle { Text(item.chore.displayTitle).font(.headline) }
             Text(item.anyOne ? "\(item.member.displayName) · Any one child" : item.member.displayName)
                 .font(.subheadline)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Image(systemName: item.missed ? "clock.badge.exclamationmark" : "circle")
+                Image(systemName: item.overdue ? "clock.badge.exclamationmark" : "circle")
                     .accessibilityHidden(true)
                 Text("\(item.status) · \(date)")
             }
             .font(.caption.weight(.semibold))
-            .foregroundStyle(item.missed ? AppTheme.warning : AppTheme.secondaryText)
+            .foregroundStyle(item.overdue ? AppTheme.danger : AppTheme.secondaryText)
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
