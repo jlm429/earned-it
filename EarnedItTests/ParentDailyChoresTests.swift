@@ -40,7 +40,7 @@ final class ParentDailyChoresTests: XCTestCase {
         XCTAssertTrue(groups().available.isEmpty)
         try store.completeOutstanding(XCTUnwrap(open.first?.openContributions.first))
         XCTAssertTrue(groups().open.isEmpty)
-        XCTAssertEqual(groups().available.map(\.choreID), [id])
+        XCTAssertEqual(groups().available.map(\.id), [id])
     }
 
     func testExcusedRemainingChildCanFinishOpenAssignmentWithoutOutstandingCredit() throws {
@@ -204,7 +204,7 @@ final class ParentDailyChoresTests: XCTestCase {
         try merged.setCompletion(choreID: yard, memberID: family.alek.id, date: merged.today, state: .done)
         let groups = merged.asNeededGroups(projection: ChoreProjection(snapshot: merged.snapshot, today: merged.day))
         XCTAssertEqual(groups.open.map(\.choreID), [bins])
-        XCTAssertEqual(groups.available.map(\.choreID), [yard])
+        XCTAssertEqual(groups.available.map(\.id), [yard])
         XCTAssertEqual(merged.familyChores.map(\.id), [bins, yard])
     }
 
@@ -752,6 +752,29 @@ final class ParentDailyChoresTests: XCTestCase {
                 XCTAssertEqual(accepted.openOccurrence?.assignedMemberID, skip ? nil : family.alek.id)
             }
         }
+    }
+
+    func testAvailableAssignmentIsRevalidatedAfterSkippingATurn() async throws {
+        let family = try TestFamily()
+        let store = family.store
+        let id = try store.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+            memberIDs: [family.hanna.id, family.alek.id], schedulingMode: .asNeeded,
+            firstAlternatingMemberID: family.hanna.id)
+        func available() throws -> AsNeededAssignment {
+            let projection = ChoreProjection(snapshot: store.snapshot, today: store.day)
+            return try XCTUnwrap(store.asNeededGroups(projection: projection).available.first)
+        }
+        let first = try available()
+        XCTAssertEqual(first.members.map(\.id), [family.hanna.id])
+        try await store.skipNextAlternatingChildAfterRefreshing(expected: first)
+        do {
+            try await store.makeAsNeededChoreAvailable(choreID: id, expected: first)
+            XCTFail("A skipped assignment should be stale")
+        } catch { XCTAssertEqual(error as? HouseholdError, .unavailableDay) }
+        let next = try available()
+        XCTAssertEqual(next.members.map(\.id), [family.alek.id])
+        try await store.makeAsNeededChoreAvailable(choreID: id, expected: next)
+        XCTAssertEqual(store.dailyList().first?.turnOwnerID, family.alek.id)
     }
 
     func testAssignmentAndHistoricalCorrectionNeverConsumeTheNextTurnTwice() async throws {

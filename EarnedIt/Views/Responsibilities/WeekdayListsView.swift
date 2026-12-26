@@ -100,8 +100,8 @@ struct AsNeededConfigurationView: View {
             }
             Section("Available to Assign") {
                 if groups.available.isEmpty { Text("No chores available to assign.").foregroundStyle(.secondary) }
-                ForEach(groups.available) { chore in
-                    choreRow(chore, projection: projection)
+                ForEach(groups.available) { assignment in
+                    choreRow(assignment.revision, projection: projection, assignment: assignment)
                 }
             }
             if !groups.unavailable.isEmpty {
@@ -176,7 +176,7 @@ struct AsNeededConfigurationView: View {
     }
 
     private func choreRow(_ chore: ChoreRevision, projection: ChoreProjection,
-                          occurrence: DailyChore? = nil) -> some View {
+                          occurrence: DailyChore? = nil, assignment: AsNeededAssignment? = nil) -> some View {
         let accepted = projection.asNeeded(chore.choreID)
         let completedCount = accepted.completedCount(on: store.day)
         return VStack(alignment: .leading, spacing: 8) {
@@ -190,8 +190,7 @@ struct AsNeededConfigurationView: View {
             }
             if let occurrence {
                 openControls(occurrence, canWithdraw: accepted.controlledOccurrenceID == occurrence.id)
-            } else if let assignment = store.assignment(for: chore.choreID, projection: accepted),
-                      !assignment.members.isEmpty {
+            } else if let assignment {
                 availableControls(assignment)
             }
             Menu {

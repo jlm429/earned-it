@@ -139,7 +139,7 @@ struct OutstandingChoresQuery: Equatable {
 struct AsNeededGroups {
     var open: [DailyChore] = []
     var unavailable: [ChoreRevision] = []
-    var available: [ChoreRevision] = []
+    var available: [AsNeededAssignment] = []
     var upcoming: [ChoreRevision] = []
 }
 
@@ -230,8 +230,9 @@ extension HouseholdStore {
                 }
             } else if chore.effectiveDay > day {
                 groups.upcoming.append(chore)
-            } else if assignment(for: chore.choreID, projection: accepted)?.members.isEmpty == false {
-                groups.available.append(chore)
+            } else if let assignment = assignment(for: chore.choreID, projection: accepted),
+                      !assignment.members.isEmpty {
+                groups.available.append(assignment)
             } else {
                 groups.unavailable.append(chore)
             }
@@ -251,7 +252,7 @@ extension HouseholdStore {
         return revision.schedulingMode == .asNeeded ? revision : nil
     }
 
-    func assignment(for id: UUID, projection: AsNeededControlProjection) -> AsNeededAssignment? {
+    private func assignment(for id: UUID, projection: AsNeededControlProjection) -> AsNeededAssignment? {
         guard let revision = assignmentRevision(for: id, open: projection.openOccurrence) else { return nil }
         let members: [FamilyMember]
         if let open = projection.openOccurrence {
