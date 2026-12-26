@@ -83,6 +83,33 @@ final class ParentDailyChoresTests: XCTestCase {
         XCTAssertEqual(store.familyChores.first?.members.map(\.id), [family.alek.id])
     }
 
+    func testDeletedAlternatingChoreShares104MondaysWithSurvivingChore() async throws {
+        let family = try TestFamily()
+        let store = family.store
+        let deleted = try store.saveChore(weekday: .monday, title: "Bins", mode: .alternating,
+            memberIDs: [family.hanna.id, family.alek.id], firstAlternatingMemberID: family.hanna.id)
+        let surviving = try family.chore(.particular, ids: [family.alek.id])
+        let start = store.day
+        let mondays = (0..<104).map { start.adding(days: $0 * 7, calendar: store.calendar) }
+        family.clock.now = start.adding(days: 103 * 7 + 1, calendar: store.calendar).date(in: store.calendar)
+        store.refreshDate()
+        try store.deleteChore(deleted)
+
+        let query = try XCTUnwrap(store.outstandingQuery)
+        let items = await query.load().items
+        XCTAssertEqual(items.map(\.chore.day), mondays)
+        XCTAssertTrue(items.allSatisfy { $0.chore.choreID == surviving && $0.member.id == family.alek.id })
+        let projection = ChoreProjection(snapshot: store.snapshot, today: store.day)
+        let scoped = ChoreRules.dailyList(day: start, projection: projection, restrictedTo: [surviving])
+        XCTAssertEqual(scoped.map(\.choreID), [surviving])
+        let history = try XCTUnwrap(store.choreDays(ending: start).first)
+        let locked = try XCTUnwrap(history.chores.first { $0.choreID == deleted })
+        XCTAssertTrue(locked.deletionLocked)
+        XCTAssertEqual(locked.turnOwnerID, family.hanna.id)
+        try store.completeOutstanding(XCTUnwrap(items.first))
+        XCTAssertEqual(store.outstandingPreview.map(\.chore.day), Array(mondays.dropFirst().prefix(3)))
+    }
+
     func testFullHistoryKeepsAlternatingOwnersAcross104WeeksAndRefreshes() async throws {
         let family = try TestFamily()
         let store = family.store

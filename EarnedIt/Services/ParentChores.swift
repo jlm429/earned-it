@@ -103,6 +103,7 @@ struct OutstandingChoresQuery: Equatable {
         let projection = ChoreProjection(snapshot: snapshot, today: today)
         let calendar = household.calendar
         let revisions = snapshot.revisions.filter { !$0.isArchived && !snapshot.deletedChoreIDs.contains($0.choreID) }
+        let choreIDs = Set(revisions.map(\.choreID))
         let scheduled = revisions.filter { $0.schedulingMode == .scheduled }
         let weekdays = Set(scheduled.map { $0.weekday.rawValue })
         for id in Set(scheduled.filter { $0.mode == .alternating }.map(\.choreID)) {
@@ -128,7 +129,8 @@ struct OutstandingChoresQuery: Equatable {
         var result: [OutstandingChore] = []
         for date in dates.sorted() where date >= household.createdDay && date <= today {
             if Task.isCancelled { return [] }
-            result += ChoreRules.dailyList(day: date, projection: projection).flatMap(\.outstanding)
+            result += ChoreRules.dailyList(day: date, projection: projection, restrictedTo: choreIDs)
+                .flatMap(\.outstanding)
         }
         return result
     }

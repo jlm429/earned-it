@@ -199,12 +199,13 @@ enum ChoreRules {
         dailyList(day: day, projection: ChoreProjection(snapshot: snapshot, today: today))
     }
 
-    static func dailyList(day: CivilDay, projection: ChoreProjection) -> [DailyChore] {
+    static func dailyList(day: CivilDay, projection: ChoreProjection,
+                          restrictedTo ids: Set<UUID>? = nil) -> [DailyChore] {
         let snapshot = projection.snapshot
         let today = projection.today
         guard let household = snapshot.household else { return [] }
         let weekday = household.calendar.component(.weekday, from: day.date(in: household.calendar))
-        let choreIDs = Set(snapshot.revisions.map(\.choreID))
+        let choreIDs = ids ?? Set(snapshot.revisions.map(\.choreID))
         return choreIDs.flatMap { choreID -> [DailyChore] in
             guard let revision = snapshot.configuration(choreID: choreID, on: day) else { return [] }
             let recorded = (projection.recorded[day] ?? []).filter { $0.choreID == choreID }
